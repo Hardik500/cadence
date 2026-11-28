@@ -1,0 +1,19 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Cadence",
+        "width": 440,
+        "height": 640,
+        "minWidth": 320,
+        "minHeight": 360,
+        "transparent": true,
+        "decorations": false,
+        "shadow": true,
+        "center": true,
+        "windowEffects": { "effects": ["mica"] }
+      }
+    ]
+  }
+}

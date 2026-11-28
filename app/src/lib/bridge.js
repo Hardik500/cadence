@@ -1,0 +1,101 @@
+// Talks to the Rust side. Outside Tauri (plain `npm run dev` in a browser)
+// it runs a preview harness so the window can be designed and screenshotted
+// without audio: pick a state with ?preview=synced|listening|identifying|
+// notfound|plain|paused|compact|problem.
+
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export async function invoke(cmd, args) {
+  if (inTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke(cmd, args);
+  }
+  return preview.invoke(cmd, args);
+}
+
+export async function onState(cb) {
+  if (inTauri) {
+    const { listen } = await import("@tauri-apps/api/event");
+    const un = await listen("cadence://state", (e) => cb(e.payload));
+    cb(await invoke("current_state"));
+    return un;
+  }
+  return preview.start(cb);
+}
+
+export async function windowAction(action) {
+  if (!inTauri) return;
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const w = getCurrentWindow();
+  if (action === "minimize") await w.minimize();
+  if (action === "close") await w.close();
+  if (action === "drag") await w.startDragging();
+}
+
+export const isPreview = !inTauri;
+
+// ---- preview harness (browser only) ----
+const LRC = [
+  [8.2, "Streetlights hum a borrowed tune"],
+  [12.6, "I keep the window open"],
+  [17.1, "Counting cars like falling stars"],
+  [21.5, "Every one a promise broken"],
+  [26.0, "Hold the quiet, hold it close"],
+  [30.4, "Till the morning finds us"],
+  [34.9, ""],
+  [44.0, "Paper lanterns, paper ghosts"],
+  [48.4, "Drifting where the river winds us"],
+  [52.8, "Oh, the quiet hours"],
+  [57.2, "Oh, the quiet hours"],
+];
+
+const preview = {
+  invoke(cmd, args) {
+    if (cmd === "nudge") {
+      this.nudge = (this.nudge || 0) + args.deltaMs;
+      this.emit();
+      return Promise.resolve(this.nudge);
+    }
+    if (cmd === "set_pinned") (this.pinned = args.pinned), this.emit();
+    if (cmd === "set_compact") (this.compact = args.compact), this.emit();
+    return Promise.resolve();
+  },
+  start(cb) {
+    const q = new URLSearchParams(location.search);
+    this.mode = q.get("preview") || "synced";
+    this.at = Number(q.get("at") || 20);
+    this.compact = this.mode === "compact";
+    this.cb = cb;
+    this.emit();
+    return () => {};
+  },
+  emit() {
+    const m = this.mode;
+    const synced = ["synced", "paused", "compact", "problem"].includes(m);
+    const track = synced || m === "plain"
+      ? { title: "The Quiet Hours", artist: "Paper Lanterns", album: "Night Bus", coverUrl: null }
+      : null;
+    const lyrics = synced
+      ? { synced: LRC.map(([time, text]) => ({ time, text })), plain: null, instrumental: false, source: "preview" }
+      : m === "plain"
+        ? { synced: [], plain: LRC.map((l) => l[1]).filter(Boolean).join("\n"), instrumental: false, source: "preview" }
+        : null;
+    this.cb({
+      phase: { synced: "synced", compact: "synced", problem: "synced", plain: "synced", paused: "paused", listening: "listening", identifying: "identifying", notfound: "notFound" }[m],
+      track,
+      lyrics,
+      lyricsLoading: false,
+      position: track ? this.at : null,
+      rate: m === "paused" ? 0 : 1,
+      level: m === "listening" ? 0 : 0.2,
+      nudgeMs: this.nudge || 0,
+      problem: m === "problem" ? "Can't reach the recognition service. Check your connection." : null,
+      contentRev: 1,
+      input: "system",
+      pinned: !!this.pinned,
+      compact: !!this.compact,
+      palette: { colors: ["#e0566f", "#7d3a8c", "#f0a35e"], light: false },
+      platform: navigator.userAgent.includes("Mac") ? "macos" : "windows",
+    });
+  },
+};

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Cadence listens to what your Mac is playing to recognise the song and keep its lyrics in time. Audio never leaves your Mac; only a fingerprint is sent.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>In "Music Around Me" mode Cadence listens through the microphone to recognise the song playing in the room.</string>
+  <key>LSUIElement</key>
+  <false/>
+</dict>
+</plist>

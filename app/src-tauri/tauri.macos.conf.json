@@ -1,0 +1,19 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Cadence",
+        "width": 440,
+        "height": 640,
+        "minWidth": 320,
+        "minHeight": 360,
+        "transparent": true,
+        "center": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "windowEffects": { "effects": ["hudWindow"], "state": "active" }
+      }
+    ]
+  }
+}

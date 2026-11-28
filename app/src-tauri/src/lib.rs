@@ -1,0 +1,530 @@
+//! Cadence desktop shell: wires capture → engine → web view, plus tray,
+//! global shortcut, pin-on-top and compact mode. All product logic lives in
+//! `cadence-core`; this file only connects it to the window.
+
+mod palette;
+
+use std::sync::{Arc, Mutex};
+
+use cadence_audio::Capture;
+use cadence_core::cache::LyricsCache;
+use cadence_core::config::{AudioInput, Paths, Settings};
+use cadence_core::engine::{Command, Engine, EngineConfig, LyricsService, Snapshot};
+use cadence_core::{AudioSource, Ring};
+use serde::Serialize;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, State, WebviewWindow};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tokio::sync::{mpsc, watch};
+
+const TOGGLE_SHORTCUT: &str = "CmdOrCtrl+Alt+L";
+const FULL_SIZE: (f64, f64) = (440.0, 640.0);
+const COMPACT_SIZE: (f64, f64) = (460.0, 132.0);
+
+struct AppState {
+    cmd: mpsc::Sender<Command>,
+    capture: Mutex<Option<Capture>>,
+    settings: Mutex<Settings>,
+    paths: Option<Paths>,
+    latest: watch::Receiver<Snapshot>,
+    palette: Mutex<Option<palette::Palette>>,
+    menu: Mutex<Option<TrayChecks>>,
+}
+
+struct TrayChecks {
+    system: CheckMenuItem<tauri::Wry>,
+    mic: CheckMenuItem<tauri::Wry>,
+    pin: CheckMenuItem<tauri::Wry>,
+    compact: CheckMenuItem<tauri::Wry>,
+}
+
+/// Everything the window draws, sent whenever it changes.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiState {
+    #[serde(flatten)]
+    snap: Snapshot,
+    input: AudioInput,
+    pinned: bool,
+    compact: bool,
+    palette: Option<palette::Palette>,
+    platform: &'static str,
+}
+
+impl AppState {
+    fn ui(&self) -> UiState {
+        let s = self.settings.lock().unwrap();
+        UiState {
+            snap: self.latest.borrow().clone(),
+            input: s.audio.input,
+            pinned: s.window.always_on_top,
+            compact: s.window.compact,
+            palette: self.palette.lock().unwrap().clone(),
+            platform: std::env::consts::OS,
+        }
+    }
+
+    fn save(&self) {
+        if let Some(p) = &self.paths
+            && let Err(e) = self.settings.lock().unwrap().save(&p.config_file)
+        {
+            log::warn!("couldn't save settings: {e}");
+        }
+    }
+}
+
+fn latency_for(input: AudioInput, s: &Settings) -> f64 {
+    match input {
+        // The mic hears the speakers, so there is nothing to compensate.
+        AudioInput::Microphone => 0.0,
+        AudioInput::System => s.sync.output_latency_ms as f64 / 1000.0,
+    }
+}
+
+/// Start capture; on failure the engine still runs on an empty source and
+/// the UI shows the problem.
+fn start_capture(input: AudioInput) -> (Option<Capture>, Arc<dyn AudioSource>) {
+    match Capture::start(input) {
+        Ok(c) => {
+            let s = c.source();
+            (Some(c), s)
+        }
+        Err(e) => {
+            log::error!("capture failed: {e}");
+            let r = Ring::new(1.0);
+            r.set_error(e);
+            (None, Arc::new(r))
+        }
+    }
+}
+
+#[tauri::command]
+fn current_state(state: State<'_, Arc<AppState>>) -> UiState {
+    state.ui()
+}
+
+#[tauri::command]
+async fn retry(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state
+        .cmd
+        .send(Command::Retry)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn nudge(delta_ms: i64, state: State<'_, Arc<AppState>>) -> Result<i64, String> {
+    let total = {
+        let mut s = state.settings.lock().unwrap();
+        s.sync.nudge_ms = (s.sync.nudge_ms + delta_ms).clamp(-5000, 5000);
+        s.sync.nudge_ms
+    };
+    state.save();
+    state
+        .cmd
+        .send(Command::SetNudge(total))
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(total)
+}
+
+#[tauri::command]
+fn set_pinned(pinned: bool, app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    apply_pinned(&app, &state, pinned)
+}
+
+#[tauri::command]
+fn set_compact(
+    compact: bool,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    apply_compact(&app, &state, compact)
+}
+
+#[tauri::command]
+async fn set_input(
+    input: AudioInput,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    apply_input(&app, state.inner().clone(), input).await
+}
+
+#[tauri::command]
+fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = if cfg!(target_os = "macos") {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
+    } else if cfg!(target_os = "windows") {
+        "ms-settings:privacy-microphone"
+    } else {
+        return Ok(());
+    };
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+fn window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+fn apply_pinned(app: &AppHandle, state: &AppState, pinned: bool) -> Result<(), String> {
+    if let Some(w) = window(app) {
+        w.set_always_on_top(pinned).map_err(|e| e.to_string())?;
+    }
+    state.settings.lock().unwrap().window.always_on_top = pinned;
+    state.save();
+    if let Some(m) = state.menu.lock().unwrap().as_ref() {
+        let _ = m.pin.set_checked(pinned);
+    }
+    push(app, state);
+    Ok(())
+}
+
+fn apply_compact(app: &AppHandle, state: &AppState, compact: bool) -> Result<(), String> {
+    if let Some(w) = window(app) {
+        let (wd, ht) = if compact { COMPACT_SIZE } else { FULL_SIZE };
+        let min = if compact {
+            LogicalSize::new(300.0, 96.0)
+        } else {
+            LogicalSize::new(320.0, 360.0)
+        };
+        let _ = w.set_min_size(Some(min));
+        w.set_size(LogicalSize::new(wd, ht))
+            .map_err(|e| e.to_string())?;
+    }
+    state.settings.lock().unwrap().window.compact = compact;
+    state.save();
+    if let Some(m) = state.menu.lock().unwrap().as_ref() {
+        let _ = m.compact.set_checked(compact);
+    }
+    push(app, state);
+    Ok(())
+}
+
+async fn apply_input(
+    app: &AppHandle,
+    state: Arc<AppState>,
+    input: AudioInput,
+) -> Result<(), String> {
+    let latency = {
+        let mut s = state.settings.lock().unwrap();
+        s.audio.input = input;
+        latency_for(input, &s)
+    };
+    state.save();
+    // Stop the old stream before opening the new one.
+    drop(state.capture.lock().unwrap().take());
+    let (cap, src) = tauri::async_runtime::spawn_blocking(move || start_capture(input))
+        .await
+        .map_err(|e| e.to_string())?;
+    *state.capture.lock().unwrap() = cap;
+    state
+        .cmd
+        .send(Command::SetSource(src, latency))
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(m) = state.menu.lock().unwrap().as_ref() {
+        let _ = m.system.set_checked(input == AudioInput::System);
+        let _ = m.mic.set_checked(input == AudioInput::Microphone);
+    }
+    push(app, &state);
+    Ok(())
+}
+
+fn push(app: &AppHandle, state: &AppState) {
+    let _ = app.emit("cadence://state", state.ui());
+}
+
+fn toggle_window(app: &AppHandle) {
+    if let Some(w) = window(app) {
+        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+            let _ = w.hide();
+        } else {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
+    let s = state.settings.lock().unwrap().clone();
+    let show = MenuItem::with_id(
+        app,
+        "toggle",
+        "Show or Hide Cadence",
+        true,
+        Some(TOGGLE_SHORTCUT),
+    )?;
+    let system = CheckMenuItem::with_id(
+        app,
+        "src-system",
+        "Listen to This Computer",
+        true,
+        s.audio.input == AudioInput::System,
+        None::<&str>,
+    )?;
+    let mic = CheckMenuItem::with_id(
+        app,
+        "src-mic",
+        "Listen to Music Around Me",
+        true,
+        s.audio.input == AudioInput::Microphone,
+        None::<&str>,
+    )?;
+    let pin = CheckMenuItem::with_id(
+        app,
+        "pin",
+        "Keep on Top",
+        true,
+        s.window.always_on_top,
+        None::<&str>,
+    )?;
+    let compact = CheckMenuItem::with_id(
+        app,
+        "compact",
+        "Compact",
+        true,
+        s.window.compact,
+        None::<&str>,
+    )?;
+    let settings = MenuItem::with_id(app, "settings", "Open Settings File…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Cadence", true, None::<&str>)?;
+    let sep = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show,
+            &sep()?,
+            &system,
+            &mic,
+            &sep()?,
+            &pin,
+            &compact,
+            &sep()?,
+            &settings,
+            &quit,
+        ],
+    )?;
+    *state.menu.lock().unwrap() = Some(TrayChecks {
+        system,
+        mic,
+        pin,
+        compact,
+    });
+
+    let st = state.clone();
+    TrayIconBuilder::with_id("main")
+        .icon(tray_icon(app))
+        .icon_as_template(cfg!(target_os = "macos"))
+        .tooltip("Cadence")
+        .menu(&menu)
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
+        .on_menu_event(move |app, e| {
+            let st = st.clone();
+            match e.id().as_ref() {
+                "toggle" => toggle_window(app),
+                "src-system" | "src-mic" => {
+                    let input = if e.id().as_ref() == "src-mic" {
+                        AudioInput::Microphone
+                    } else {
+                        AudioInput::System
+                    };
+                    let app = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = apply_input(&app, st, input).await {
+                            log::warn!("switching input failed: {e}");
+                        }
+                    });
+                }
+                "pin" => {
+                    let now = !st.settings.lock().unwrap().window.always_on_top;
+                    let _ = apply_pinned(app, &st, now);
+                }
+                "compact" => {
+                    let now = !st.settings.lock().unwrap().window.compact;
+                    let _ = apply_compact(app, &st, now);
+                }
+                "settings" => {
+                    if let Some(p) = &st.paths {
+                        if !p.config_file.exists() {
+                            st.save();
+                        }
+                        use tauri_plugin_opener::OpenerExt;
+                        let _ = app
+                            .opener()
+                            .open_path(p.config_file.to_string_lossy(), None::<&str>);
+                    }
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+                && !cfg!(target_os = "macos")
+            {
+                toggle_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// A monochrome glyph for the macOS menu bar; the full-colour icon elsewhere,
+/// where tray icons sit on both light and dark taskbars.
+fn tray_icon(app: &AppHandle) -> tauri::image::Image<'static> {
+    if cfg!(target_os = "macos")
+        && let Ok(i) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))
+    {
+        return i.to_owned();
+    }
+    app.default_window_icon()
+        .cloned()
+        .expect("app icon")
+        .to_owned()
+}
+
+pub fn run() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(w) = window(app) {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _sc: &Shortcut, e| {
+                    if e.state() == ShortcutState::Pressed {
+                        toggle_window(app);
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let paths = Paths::system();
+            let settings = paths
+                .as_ref()
+                .map(|p| Settings::load(&p.config_file))
+                .unwrap_or_default();
+            let cache = paths
+                .as_ref()
+                .map(|p| LyricsCache::new(p.cache_dir.clone()));
+
+            let (capture, source) = start_capture(settings.audio.input);
+            let cfg = EngineConfig {
+                lead: settings.sync.lead_ms as f64 / 1000.0,
+                output_latency: latency_for(settings.audio.input, &settings),
+                nudge: settings.sync.nudge_ms as f64 / 1000.0,
+                recheck_every: settings.sync.recheck_secs.max(10) as f64,
+                ..EngineConfig::default()
+            };
+            let engine = Engine::new(
+                cfg,
+                source,
+                cadence_providers::recognizers(&settings),
+                LyricsService {
+                    chain: cadence_providers::lyrics(&settings),
+                    cache,
+                },
+            );
+            let (cmd_tx, cmd_rx) = mpsc::channel(16);
+            let (snap_tx, snap_rx) = watch::channel(engine.snapshot(std::time::Instant::now()));
+            tauri::async_runtime::spawn(engine.run(cmd_rx, snap_tx));
+
+            let state = Arc::new(AppState {
+                cmd: cmd_tx,
+                capture: Mutex::new(capture),
+                settings: Mutex::new(settings.clone()),
+                paths,
+                latest: snap_rx.clone(),
+                palette: Mutex::new(None),
+                menu: Mutex::new(None),
+            });
+            app.manage(state.clone());
+
+            // Forward engine snapshots to the window, and fetch cover colours per song.
+            let handle = app.handle().clone();
+            let st = state.clone();
+            let mut rx = snap_rx;
+            tauri::async_runtime::spawn(async move {
+                let mut cover: Option<String> = None;
+                let http = reqwest::Client::new();
+                while rx.changed().await.is_ok() {
+                    let url = rx
+                        .borrow_and_update()
+                        .track
+                        .as_ref()
+                        .and_then(|t| t.cover_url.clone());
+                    if url != cover {
+                        cover = url.clone();
+                        *st.palette.lock().unwrap() = None;
+                        if let Some(u) = url {
+                            let (h2, st2, http) = (handle.clone(), st.clone(), http.clone());
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(p) = palette::from_url(&http, &u).await {
+                                    let still = st2
+                                        .latest
+                                        .borrow()
+                                        .track
+                                        .as_ref()
+                                        .and_then(|t| t.cover_url.clone())
+                                        == Some(u);
+                                    if still {
+                                        *st2.palette.lock().unwrap() = Some(p);
+                                        push(&h2, &st2);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    push(&handle, &st);
+                }
+            });
+
+            build_tray(app.handle(), &state)?;
+            if let Ok(sc) = TOGGLE_SHORTCUT.parse::<Shortcut>()
+                && let Err(e) = app.global_shortcut().register(sc)
+            {
+                log::warn!("couldn't register {TOGGLE_SHORTCUT}: {e}");
+            }
+            if settings.window.always_on_top {
+                let _ = apply_pinned(app.handle(), &state, true);
+            }
+            if settings.window.compact {
+                let _ = apply_compact(app.handle(), &state, true);
+            }
+            Ok(())
+        })
+        .on_window_event(|w, e| {
+            // Closing the window hides it; Quit lives in the tray menu.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = e {
+                api.prevent_close();
+                let _ = w.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            current_state,
+            retry,
+            nudge,
+            set_pinned,
+            set_compact,
+            set_input,
+            open_privacy_settings
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Cadence");
+}

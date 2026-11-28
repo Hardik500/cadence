@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "app/src-tauri"]
+# The Tauri app needs WebKitGTK on Linux; build it with `cargo tauri build` or in CI.
+default-members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"

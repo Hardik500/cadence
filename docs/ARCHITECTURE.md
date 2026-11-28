@@ -1,0 +1,72 @@
+# Architecture
+
+One process. The Rust core owns audio, recognition, lyrics and the clock. The
+web view only draws what it's told.
+
+```
+ ┌──────────────── cadence-audio ────────────────┐
+ │ WASAPI loopback · Core Audio tap · Pulse      │
+ │ monitor · microphone  ──►  16 kHz mono Ring   │
+ └───────────────────────┬───────────────────────┘
+                         │ AudioSource (trait)
+ ┌───────────────────────▼──────── cadence-core ─────────────────────────┐
+ │ Engine: Listening → Identifying → Synced ⇄ Paused, NotFound            │
+ │   ├─ RecognizerChain ──► Recognizer (trait) ── shazam │ audd │ …       │
+ │   ├─ LyricsService ──► cache ──► LyricsChain ──► LyricsProvider (trait)│
+ │   └─ SyncClock (anchor, pause, seek, drift fit)                        │
+ │ publishes Snapshot { phase, track, lyrics, position, rate, … }         │
+ └───────────────────────┬───────────────────────────────────────────────┘
+                         │ watch channel
+ ┌───────────────────────▼────────── app/src-tauri ──────────────────────┐
+ │ tray · global shortcut · pin · compact · cover palette · settings I/O  │
+ │ emits "cadence://state" ──► Svelte window extrapolates position at 60fps│
+ └────────────────────────────────────────────────────────────────────────┘
+```
+
+## Crates
+
+| Crate | Job | Depends on |
+| --- | --- | --- |
+| `cadence-core` | Domain types, the `Recognizer`/`LyricsProvider`/`AudioSource` traits, LRC parser, resampler, sync clock, settings, lyrics cache, engine. No network or OS code. | — |
+| `cadence-shazam` | Shazam signature generation (from SongRec, GPL-3) and the HTTP call. | core |
+| `cadence-providers` | AudD, LRCLIB, and the registry that builds chains from settings. Shazam is an optional `shazam` feature. | core, shazam? |
+| `cadence-audio` | Capture via cpal, resampled into a `Ring`; reopens itself when the default device changes. | core |
+| `cadence-cli` | Spike and diagnostic tools (`capture`, `recognize`, `offset-test`, `sync-test`, `listen`). | all |
+| `app/src-tauri` | The desktop shell. | core, providers, audio |
+
+## Timing model
+
+Every recognizer reports the song position **at the end of the clip**
+(`Recognition::offset_secs`); Shazam reports the start, so its client adds the
+clip length. The engine anchors `SyncClock` at the clip's capture time, never
+the response time, so network latency doesn't matter.
+
+What the window draws: `clock − output_latency + lead + nudge`. Loopback hears
+audio before the speakers, hence `output_latency` (0 for the microphone);
+`lead` lights a line ~150 ms early because reading lags hearing.
+
+Re-checks every 45 s fold small errors into a least-squares fit (offset and
+rate, rate clamped to ±2%); errors over 2 s are treated as a seek. Silence for
+1.2 s pauses the clock at the moment silence began; sound resumes it and a
+confirming check runs ~6 s later. 30 s of silence forgets the song.
+
+## Going public later
+
+Nothing in the engine is tied to Shazam, AudD, LRCLIB or personal use:
+
+- **Licensed recognizer** (ACRCloud, AudD on a company key): implement
+  `Recognizer` in `cadence-providers`, add one arm to `recognizers()`.
+- **Licensed lyrics** (Musixmatch, LyricFind): implement `LyricsProvider`, add
+  one arm to `lyrics()`. The chain prefers synced results across providers.
+- **Keys off the client:** AudD's `endpoint` is a setting, so a small relay that
+  speaks AudD's protocol and adds the key server-side drops in with no code
+  change. A relay for another provider is one more `Recognizer`.
+- **Licence boundary:** the only GPL-derived code is `cadence-shazam`, behind
+  the `shazam` cargo feature. A closed or differently licensed build turns that
+  feature off (and the rest of the code would need relicensing by its owner).
+- **Signing and updates:** the bundle config already produces MSI/NSIS, DMG
+  and AppImage/deb. Adding signing is CI secrets plus `bundle.windows.certificateThumbprint`
+  / `bundle.macOS.signingIdentity`; adding auto-update is `tauri-plugin-updater`
+  pointed at a public release feed.
+- **Settings** are versionless TOML with defaults for every key, so new
+  options never break old files.

@@ -1,0 +1,16 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Cadence",
+        "width": 440,
+        "height": 640,
+        "minWidth": 320,
+        "minHeight": 360,
+        "transparent": false,
+        "center": true
+      }
+    ]
+  }
+}
