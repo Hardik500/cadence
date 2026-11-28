@@ -233,6 +233,10 @@ pub struct Engine {
     /// A quick confirmation is wanted as soon as there's enough fresh sound.
     confirm: bool,
     media: Option<MediaHint>,
+    /// A different song one re-check reported; switch only if the next agrees.
+    pending: Option<Track>,
+    /// The one extra attempt spent because a result disagreed with the player's title.
+    hint_retry_used: bool,
     problem: Option<String>,
     content_rev: u64,
     results_tx: mpsc::UnboundedSender<Outcome>,
@@ -268,6 +272,8 @@ impl Engine {
             last_check: now,
             confirm: false,
             media: None,
+            pending: None,
+            hint_retry_used: false,
             problem: None,
             content_rev: 0,
             results_tx,
@@ -397,6 +403,8 @@ impl Engine {
         self.next_attempt = now;
         self.confirm = false;
         self.problem = None;
+        self.pending = None;
+        self.hint_retry_used = false;
         // Show "identifying" straight away if there is sound; otherwise wait for it.
         self.phase = if self.sound_since.is_some() {
             Phase::Identifying
@@ -534,6 +542,8 @@ impl Engine {
         self.phase = Phase::Synced;
         self.last_check = now;
         self.confirm = false;
+        self.pending = None;
+        self.hint_retry_used = false;
         let svc = self.lyrics.clone();
         let tx = self.lyrics_tx.clone();
         tokio::spawn(async move {
@@ -561,7 +571,53 @@ impl Engine {
                     .current
                     .as_ref()
                     .is_some_and(|c| c.track.same_song(&rec.track));
+                // The player's title is the tie-breaker between recordings
+                // that share audio (an album cut and a medley or compilation).
+                let hint_says = |t: &Track| self.media.as_ref().map(|h| hint_matches(h, t));
+                if !same
+                    && o.purpose == Purpose::Initial
+                    && hint_says(&rec.track) == Some(false)
+                    && !self.hint_retry_used
+                {
+                    log::info!(
+                        "recognised {} – {}, but the player says otherwise; checking once more",
+                        rec.track.artist,
+                        rec.track.title
+                    );
+                    self.hint_retry_used = true;
+                    self.next_attempt = now + Duration::from_secs_f64(self.cfg.min_check_spacing);
+                    return;
+                }
+                if !same && o.purpose == Purpose::Recheck {
+                    let cur = &self.current.as_ref().unwrap().track;
+                    if hint_says(cur) == Some(true) && hint_says(&rec.track) == Some(false) {
+                        log::info!(
+                            "re-check matched {} – {}; the player still says {}, so staying",
+                            rec.track.artist,
+                            rec.track.title,
+                            cur.title
+                        );
+                        return;
+                    }
+                    if !self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| p.same_song(&rec.track))
+                    {
+                        log::info!(
+                            "re-check heard {} – {}; confirming before switching",
+                            rec.track.artist,
+                            rec.track.title
+                        );
+                        self.pending = Some(rec.track);
+                        self.confirm = true;
+                        self.next_attempt =
+                            now + Duration::from_secs_f64(self.cfg.min_check_spacing);
+                        return;
+                    }
+                }
                 if same {
+                    self.pending = None;
                     let c = self.current.as_mut().unwrap();
                     c.misses = 0;
                     match c.clock.observe(rec.offset_secs, t) {
@@ -954,5 +1010,61 @@ mod tests {
             },
             &t
         ));
+        let hint = MediaHint {
+            title: "I’m Done. (I-Popstar: Vol. 1)".into(),
+            artist: "Maan Panu".into(),
+        };
+        assert!(hint_matches(&hint, &track("I'M Done")));
+        assert!(!hint_matches(
+            &hint,
+            &track("I-Popstar - Season Hits Medley (I-Popstar: Vol. 1)")
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_medley_with_the_same_audio_does_not_steal_the_song() {
+        let mut c = cfg();
+        c.recheck_every = 0.15;
+        let mut r = rig(Some("I'M Done"), c);
+        r.cmd
+            .send(Command::NowPlaying(Some(MediaHint {
+                title: "I’m Done. (I-Popstar: Vol. 1)".into(),
+                artist: "Maan Panu".into(),
+            })))
+            .await
+            .unwrap();
+        wait_until(&mut r.rx, "I'M Done", |s| {
+            title(s).as_deref() == Some("I'M Done")
+        })
+        .await;
+        *r.rec.song.lock().unwrap() = Some("I-Popstar - Season Hits Medley");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(
+            r.rec.calls.load(Ordering::SeqCst) >= 4,
+            "re-checks kept running"
+        );
+        assert_eq!(title(&r.rx.borrow()).as_deref(), Some("I'M Done"));
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_a_player_title_a_switch_needs_two_agreeing_checks() {
+        let mut c = cfg();
+        c.recheck_every = 0.15;
+        let mut r = rig(Some("First"), c);
+        wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        let before = r.rec.calls.load(Ordering::SeqCst);
+        *r.rec.song.lock().unwrap() = Some("Second");
+        wait_until(&mut r.rx, "Second", |s| {
+            title(s).as_deref() == Some("Second")
+        })
+        .await;
+        assert!(
+            r.rec.calls.load(Ordering::SeqCst) - before >= 2,
+            "switched on a single check"
+        );
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
     }
 }

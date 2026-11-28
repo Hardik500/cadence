@@ -67,7 +67,7 @@ Locations: Windows `%APPDATA%\Cadence\Cadence\config\settings.toml`, macOS
 `~/.config/cadence/settings.toml`.
 
 A log of the last session is kept next to the cache: Windows
-`%LOCALAPPDATA%\Cadence\Cadence\cadence.log`, macOS
+`%LOCALAPPDATA%\Cadence\Cadence\cache\cadence.log`, macOS
 `~/Library/Caches/app.Cadence.Cadence/cadence.log`, Linux `~/.cache/cadence/cadence.log`.
 
 ## Privacy

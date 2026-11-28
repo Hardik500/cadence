@@ -54,7 +54,10 @@ Song changes, fastest first: the OS now-playing title changes
 (`cadence-nowplaying`, Windows media controls) → drop the lyrics and identify
 from audio recorded after the change (~5 s); any gap of 0.35 s or more → a 4 s
 confirmation check once sound is back; two re-checks in a row that don't match
-→ identify afresh. It never falls back to the idle screen while sound plays.
+→ identify afresh. A re-check that names a *different* song only switches when
+the next check agrees, and never while the player's title still matches the
+current song: compilations and medleys share audio with the album cut, and
+Shazam sometimes names the medley. It never falls back to the idle screen while sound plays.
 
 Lyrics choice: Shazam gives no length, so Cadence asks Apple's public lookup
 (by the Apple Music id Shazam links to). LRCLIB is searched by title, uploads
