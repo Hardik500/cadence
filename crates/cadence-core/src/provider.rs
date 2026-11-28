@@ -135,6 +135,7 @@ mod tests {
                 provider_track_id: None,
             },
             offset_secs: 1.0,
+            alternatives: vec![],
         }
     }
 

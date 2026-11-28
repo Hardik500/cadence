@@ -213,6 +213,7 @@ fn open(
     let name = describe(&device);
     let bt = is_bluetooth(&device);
     ring.set_bluetooth(input == AudioInput::System && bt);
+    ring.set_microphone(input == AudioInput::Microphone);
     if bt {
         log::info!("{name} is Bluetooth; compensating for its extra delay");
     }

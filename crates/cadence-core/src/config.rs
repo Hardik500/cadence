@@ -148,12 +148,12 @@ impl Default for SyncSettings {
             output_latency_ms: 30,
             bluetooth_latency_ms: 200,
             nudge_ms: 0,
-            recheck_secs: 20,
+            recheck_secs: 10,
         }
     }
 }
 
-const CURRENT_VERSION: u32 = 2;
+const CURRENT_VERSION: u32 = 3;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -210,6 +210,10 @@ impl Settings {
             // 0.1.0 re-checked every 45 s, too slow to notice a new song.
             self.sync.recheck_secs = 20;
         }
+        if self.version < 3 && self.sync.recheck_secs == 20 {
+            // 0.1.1–0.1.3 re-checked every 20 s; audio-only switching needs 10.
+            self.sync.recheck_secs = 10;
+        }
         self.version = CURRENT_VERSION;
     }
 
@@ -249,7 +253,7 @@ mod tests {
         let p = dir.path().join("settings.toml");
         std::fs::write(&p, "[sync]\nrecheck_secs = 45\nnudge_ms = 100\n").unwrap();
         let s = Settings::load(&p);
-        assert_eq!(s.sync.recheck_secs, 20);
+        assert_eq!(s.sync.recheck_secs, 10);
         assert_eq!(s.sync.nudge_ms, 100);
         assert_eq!(s.sync.bluetooth_latency_ms, 200);
     }

@@ -58,6 +58,11 @@ pub struct Recognition {
     /// Position in the song, in seconds, at the moment the last sample of the
     /// submitted clip was captured. Every recognizer normalises to this.
     pub offset_secs: f64,
+    /// Other catalogue ids the recognizer also matched (e.g. the album cut
+    /// behind a medley). Used to avoid switching between recordings that
+    /// share the same audio.
+    #[serde(default)]
+    pub alternatives: Vec<String>,
 }
 
 #[cfg(test)]

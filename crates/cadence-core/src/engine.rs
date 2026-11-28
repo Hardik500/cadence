@@ -48,6 +48,12 @@ pub struct EngineConfig {
     pub silence_rms: f32,
     /// Silence this long pauses the clock.
     pub pause_after: f64,
+    /// Microphone versions: room audio is quiet, and its quiet moments are
+    /// not pauses, so the mic needs a lower threshold and a longer wait.
+    pub mic_silence_rms: f32,
+    pub mic_pause_after: f64,
+    /// Re-check interval while the player reports a timeline for the song.
+    pub player_recheck_every: f64,
     /// Paused this long drops the song and goes back to listening.
     pub forget_after: f64,
     /// Wait after a rate-limit answer.
@@ -68,13 +74,16 @@ impl Default for EngineConfig {
             max_clip: 10.0,
             retry_delays: vec![3.0, 6.0],
             not_found_cooldown: 30.0,
-            recheck_every: 20.0,
+            recheck_every: 10.0,
             recheck_clip: 5.0,
             quick_clip: 4.0,
             gap_min: 0.35,
             min_check_spacing: 3.0,
             silence_rms: 0.002,
             pause_after: 1.2,
+            mic_silence_rms: 0.0005,
+            mic_pause_after: 5.0,
+            player_recheck_every: 60.0,
             forget_after: 30.0,
             rate_limit_backoff: 20.0,
             tick: Duration::from_millis(100),
@@ -414,6 +423,11 @@ impl Engine {
     /// exact source: a new item shows its lyrics at once, anchored to the
     /// player's position, and one short audio check then confirms it.
     fn on_media(&mut self, hint: Option<MediaHint>, now: Instant) {
+        if self.source.is_microphone() {
+            // The mic hears the room, not this computer's player.
+            self.media = None;
+            return;
+        }
         let prev = std::mem::replace(&mut self.media, hint.clone());
         let Some(h) = hint else { return };
         let new_item = prev.as_ref().is_none_or(|p| !p.same_item(&h));
@@ -478,6 +492,7 @@ impl Engine {
             Recognition {
                 track,
                 offset_secs: pos,
+                alternatives: vec![],
             },
             t,
             now,
@@ -538,7 +553,18 @@ impl Engine {
     }
 
     pub fn tick(&mut self, now: Instant) {
-        let silent = self.source.level() < self.cfg.silence_rms;
+        let mic = self.source.is_microphone();
+        let (silence_rms, pause_after, gap_min) = if mic {
+            // Gaps in room audio are noise, not track changes.
+            (
+                self.cfg.mic_silence_rms,
+                self.cfg.mic_pause_after,
+                f64::INFINITY,
+            )
+        } else {
+            (self.cfg.silence_rms, self.cfg.pause_after, self.cfg.gap_min)
+        };
+        let silent = self.source.level() < silence_rms;
         if silent {
             self.sound_since = None;
             self.silent_since.get_or_insert(now);
@@ -566,7 +592,7 @@ impl Engine {
                     self.phase = Phase::Identifying;
                 } else if !self.in_flight
                     && self.phase == Phase::Identifying
-                    && silent_for > self.cfg.pause_after
+                    && silent_for > pause_after
                 {
                     self.phase = Phase::Listening;
                 }
@@ -582,11 +608,11 @@ impl Engine {
                 if end.is_some_and(|d| cur.clock.position(t) > d + 1.0) {
                     // The song is over; whatever plays next is a new song.
                     self.reidentify(now, true);
-                } else if silent_for >= self.cfg.pause_after {
+                } else if silent_for >= pause_after {
                     cur.clock.pause(silence_started.unwrap_or(t));
                     self.phase = Phase::Paused;
                     self.confirm = true;
-                } else if silent_for >= self.cfg.gap_min {
+                } else if silent_for >= gap_min {
                     // A short gap: often a track change. Confirm once sound is back.
                     self.confirm = true;
                 } else if !self.in_flight && now >= self.next_attempt {
@@ -600,7 +626,7 @@ impl Engine {
                         // With the player's timeline as the clock, audio only
                         // needs to confirm now and then (fewer requests, less work).
                         let every = if self.player_has_timeline() {
-                            self.cfg.recheck_every * 3.0
+                            self.cfg.player_recheck_every
                         } else {
                             self.cfg.recheck_every
                         };
@@ -629,7 +655,7 @@ impl Engine {
     }
 
     fn start(&mut self, purpose: Purpose, secs: f64) {
-        let Some(clip) = self.source.latest(secs) else {
+        let Some(clip) = self.source.latest(secs).map(AudioClip::normalized) else {
             return;
         };
         self.in_flight = true;
@@ -711,6 +737,10 @@ impl Engine {
                 self.attempts = 0;
                 let same = self.current.as_ref().is_some_and(|c| {
                     c.track.same_song(&rec.track)
+                        || c.track
+                            .provider_track_id
+                            .as_ref()
+                            .is_some_and(|id| rec.alternatives.contains(id))
                         || (c.track.provider == "player"
                             && hint_matches(
                                 &MediaHint::titled(&c.track.title, &c.track.artist),
@@ -745,10 +775,15 @@ impl Engine {
                         );
                         return;
                     }
-                    if !self
-                        .pending
-                        .as_ref()
-                        .is_some_and(|p| p.same_song(&rec.track))
+                    // Without a player title, switch at once: that's the common
+                    // case (mic, apps without media sessions). With a title that
+                    // names neither song, wait for a second agreeing check.
+                    let unsure = self.media.is_some() && hint_says(&rec.track) != Some(true);
+                    if unsure
+                        && !self
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.same_song(&rec.track))
                     {
                         log::info!(
                             "re-check heard {} – {}; confirming before switching",
@@ -792,6 +827,9 @@ impl Engine {
                     match c.clock.observe(rec.offset_secs, t) {
                         Correction::Fold { error } => {
                             log::debug!("recheck error {:+.0} ms", error * 1000.0)
+                        }
+                        Correction::Jump { error } => {
+                            log::info!("clock was {:+.0} ms off; corrected", error * 1000.0)
                         }
                         Correction::Seek { error } => log::info!("seek detected ({error:+.1} s)"),
                     }
@@ -923,6 +961,7 @@ mod tests {
             Ok(Some(Recognition {
                 track: track(title),
                 offset_secs: self.song_start_pos + (clip.end - self.start).as_secs_f64(),
+                alternatives: vec![],
             }))
         }
     }
@@ -1211,11 +1250,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_a_player_title_a_switch_needs_two_agreeing_checks() {
+    async fn without_a_player_title_one_check_switches_songs() {
         let mut c = cfg();
         c.recheck_every = 0.15;
         let mut r = rig(Some("First"), c);
         wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        let before = r.rec.calls.load(Ordering::SeqCst);
+        *r.rec.song.lock().unwrap() = Some("Second");
+        wait_until(&mut r.rx, "Second", |s| {
+            title(s).as_deref() == Some("Second")
+        })
+        .await;
+        assert_eq!(r.rec.calls.load(Ordering::SeqCst) - before, 1);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_player_title_naming_neither_song_needs_two_agreeing_checks() {
+        let mut c = cfg();
+        c.recheck_every = 0.15;
+        let mut r = rig(Some("First"), c);
+        wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        r.cmd
+            .send(Command::NowPlaying(Some(MediaHint::titled(
+                "A Podcast Episode",
+                "Someone",
+            ))))
+            .await
+            .unwrap();
+        wait_until(&mut r.rx, "First again", |s| {
+            title(s).as_deref() == Some("First")
+        })
+        .await;
         let before = r.rec.calls.load(Ordering::SeqCst);
         *r.rec.song.lock().unwrap() = Some("Second");
         wait_until(&mut r.rx, "Second", |s| {

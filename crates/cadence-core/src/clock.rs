@@ -8,6 +8,8 @@
 pub enum Correction {
     /// Small error, folded into the fit. `error` = measured − predicted (s).
     Fold { error: f64 },
+    /// Off by more than `jump_threshold`: moved straight to the measurement.
+    Jump { error: f64 },
     /// Error beyond the seek threshold: the clock jumped.
     Seek { error: f64 },
 }
@@ -21,6 +23,10 @@ pub struct SyncClock {
     /// (t, pos) measurements since the last anchor/seek, wall time with pauses removed.
     obs: Vec<(f64, f64)>,
     pub seek_threshold: f64,
+    /// Errors above this are corrected in one step rather than smoothed;
+    /// recognizer offsets are accurate to a few ms, so a big error means the
+    /// clock is wrong, not the measurement.
+    pub jump_threshold: f64,
     pub max_rate_error: f64,
 }
 
@@ -33,6 +39,7 @@ impl SyncClock {
             paused_at: None,
             obs: vec![(t, pos)],
             seek_threshold: 2.0,
+            jump_threshold: 0.25,
             max_rate_error: 0.02,
         }
     }
@@ -78,10 +85,17 @@ impl SyncClock {
         if error.abs() > self.seek_threshold {
             *self = SyncClock {
                 seek_threshold: self.seek_threshold,
+                jump_threshold: self.jump_threshold,
                 max_rate_error: self.max_rate_error,
                 ..SyncClock::new(pos, t)
             };
             return Correction::Seek { error };
+        }
+        if error.abs() > self.jump_threshold {
+            self.anchor_pos = pos;
+            self.anchor_t = t;
+            self.obs = vec![(t, pos)];
+            return Correction::Jump { error };
         }
         self.obs.push((t, pos));
         if self.obs.len() > 8 {
@@ -95,8 +109,8 @@ impl SyncClock {
             self.anchor_pos = a + b * t;
             self.anchor_t = t;
         } else {
-            // Too little history to estimate rate: move halfway to the measurement.
-            self.anchor_pos = self.position(t) + error * 0.5;
+            // Too little history to estimate rate: trust the measurement.
+            self.anchor_pos = pos;
             self.anchor_t = t;
         }
         Correction::Fold { error }
@@ -145,11 +159,19 @@ mod tests {
     }
 
     #[test]
+    fn a_clearly_wrong_clock_is_fixed_in_one_step() {
+        let mut c = SyncClock::new(10.0, 0.0);
+        assert!(matches!(c.observe(30.8, 20.0), Correction::Jump { .. }));
+        assert!((c.position(21.0) - 31.8).abs() < 1e-9);
+    }
+
+    #[test]
     fn noisy_rechecks_converge_on_true_drift() {
-        // The player runs 0.5% fast and each measurement has ±150 ms of noise.
-        let truth = |t: f64| 30.0 + 1.005 * t;
+        // The player runs 0.2% fast (far beyond real clock drift) and each
+        // measurement has up to ±100 ms of noise (recognizers measured ±10 ms).
+        let truth = |t: f64| 30.0 + 1.002 * t;
         let noise = [
-            0.12, -0.15, 0.08, -0.1, 0.14, -0.05, 0.03, -0.12, 0.1, -0.02,
+            0.08, -0.1, 0.05, -0.07, 0.09, -0.03, 0.02, -0.08, 0.06, -0.01,
         ];
         let mut c = SyncClock::new(truth(0.0) + 0.1, 0.0);
         for (i, n) in noise.iter().enumerate() {
@@ -159,6 +181,6 @@ mod tests {
         let t = 470.0;
         let err = (c.position(t) - truth(t)).abs();
         assert!(err < 0.15, "error after convergence {err}");
-        assert!((c.rate() - 1.005).abs() < 0.001, "rate {}", c.rate());
+        assert!((c.rate() - 1.002).abs() < 0.001, "rate {}", c.rate());
     }
 }

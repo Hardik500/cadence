@@ -62,7 +62,7 @@ lead_ms = 150                    # light each line slightly early
 output_latency_ms = 30           # wired and built-in outputs
 bluetooth_latency_ms = 200       # used instead when the output is Bluetooth
 nudge_ms = 0                     # what [ and ] change
-recheck_secs = 20
+recheck_secs = 10                # audio-only; 60 s while the player keeps time
 ```
 
 Locations: Windows `%APPDATA%\Cadence\Cadence\config\settings.toml`, macOS

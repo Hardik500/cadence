@@ -23,6 +23,18 @@ impl AudioClip {
         rms(&self.samples)
     }
 
+    /// Scale quiet audio (a microphone across the room) up so its peak sits
+    /// near 0.8. Fingerprints are built from 16-bit samples, and very quiet
+    /// input loses most of its detail in that conversion.
+    pub fn normalized(mut self) -> Self {
+        let peak = self.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+        if peak > 1e-4 && peak < 0.5 {
+            let g = (0.8 / peak).min(64.0);
+            self.samples.iter_mut().for_each(|s| *s *= g);
+        }
+        self
+    }
+
     /// 16-bit PCM WAV, for HTTP recognizers that want a file.
     pub fn to_wav(&self) -> Vec<u8> {
         encode_wav(&self.samples, SAMPLE_RATE)
@@ -74,6 +86,11 @@ pub trait AudioSource: Send + Sync {
     fn is_bluetooth(&self) -> bool {
         false
     }
+    /// True for a microphone: room audio is quieter and noisier than
+    /// loopback, so silence and gaps are judged differently.
+    fn is_microphone(&self) -> bool {
+        false
+    }
 }
 
 /// A thread-safe ring buffer of 16 kHz samples. Capture backends push into it
@@ -82,6 +99,7 @@ pub struct Ring {
     inner: Mutex<RingInner>,
     capacity: usize,
     bluetooth: std::sync::atomic::AtomicBool,
+    microphone: std::sync::atomic::AtomicBool,
 }
 
 struct RingInner {
@@ -101,7 +119,13 @@ impl Ring {
             }),
             capacity,
             bluetooth: std::sync::atomic::AtomicBool::new(false),
+            microphone: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn set_microphone(&self, b: bool) {
+        self.microphone
+            .store(b, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn set_bluetooth(&self, b: bool) {
@@ -156,6 +180,10 @@ impl AudioSource for Ring {
 
     fn is_bluetooth(&self) -> bool {
         self.bluetooth.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn is_microphone(&self) -> bool {
+        self.microphone.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

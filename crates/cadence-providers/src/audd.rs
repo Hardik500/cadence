@@ -120,6 +120,7 @@ pub fn parse_response(v: &Value, clip_secs: f64) -> Result<Option<Recognition>, 
             provider_track_id: s("song_link"),
         },
         offset_secs: tc + clip_secs,
+        alternatives: vec![],
     }))
 }
 

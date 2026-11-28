@@ -204,6 +204,15 @@ pub fn parse_response(v: &Value, sent_secs: f64) -> Option<Recognition> {
             provider_track_id: t.get("key").and_then(Value::as_str).map(str::to_string),
         },
         offset_secs: offset + sent_secs,
+        alternatives: v
+            .get("matches")
+            .and_then(Value::as_array)
+            .map(|ms| {
+                ms.iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

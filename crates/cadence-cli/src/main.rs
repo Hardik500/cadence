@@ -55,6 +55,9 @@ enum Cmd {
         provider: String,
         #[arg(long)]
         raw: bool,
+        /// Scale the audio first, e.g. 0.01 to mimic a quiet microphone.
+        #[arg(long, default_value_t = 1.0)]
+        gain: f32,
     },
     /// Measure recognition offset accuracy: cut clips at known points and compare.
     OffsetTest {
@@ -137,7 +140,8 @@ async fn main() {
             len,
             provider,
             raw,
-        } => recognize_file(file, start, len, &provider, raw).await,
+            gain,
+        } => recognize_file(file, start, len, &provider, raw, gain).await,
         Cmd::OffsetTest {
             files,
             points,
@@ -225,6 +229,15 @@ async fn capture(seconds: f64, out: PathBuf, mic: bool, recognize: bool) -> Resu
         let _ = std::io::stdout().flush();
     }
     println!();
+    // Samples delivered vs wall time: a device whose real rate differs from
+    // the one it reports would make clips the wrong length.
+    if let Some(all) = src.latest(cadence_audio::RING_SECONDS) {
+        let wall = t.elapsed().as_secs_f64().min(cadence_audio::RING_SECONDS);
+        println!(
+            "  received {:.2} s of audio in {wall:.2} s",
+            all.duration_secs()
+        );
+    }
     let clip = src
         .latest(seconds)
         .ok_or("no audio arrived from the capture stream")?;
@@ -266,9 +279,16 @@ async fn recognize_file(
     len: f64,
     provider: &str,
     raw: bool,
+    gain: f32,
 ) -> Result<(), String> {
     let all = decode::decode_16k_mono(&file)?;
-    let clip = cut(&all, start, len)?;
+    let mut clip = cut(&all, start, len)?;
+    if gain != 1.0 {
+        clip.samples.iter_mut().for_each(|s| *s *= gain);
+        if std::env::var("CADENCE_NORMALIZE").is_ok() {
+            clip = clip.normalized();
+        }
+    }
     if raw && provider == "shazam" {
         let v = cadence_shazam::Shazam::new()
             .query(&clip)
