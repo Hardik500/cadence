@@ -4,6 +4,13 @@
 //! Phases: Listening → Identifying → Synced ⇄ Paused, with NotFound when
 //! recognition gives up. Recognition and lyrics calls run as background tasks
 //! so the loop never blocks.
+//!
+//! Song changes are caught three ways, fastest first:
+//! 1. the OS now-playing title changes ([`Command::NowPlaying`]): drop the old
+//!    lyrics at once and identify from audio recorded after the change;
+//! 2. a gap in the audio (track change, pause, seek): confirm with a short
+//!    clip as soon as there is enough fresh sound;
+//! 3. a periodic re-check while synced.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,21 +23,27 @@ use crate::cache::{Cached, LyricsCache};
 use crate::clock::{Correction, SyncClock};
 use crate::lrc::Lyrics;
 use crate::provider::{LyricsChain, ProviderError, RecognizerChain};
-use crate::types::{Recognition, Track};
+use crate::types::{Recognition, Track, normalize};
 
 /// Timings, in seconds. Defaults follow the plan; tests shrink them.
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
-    /// Continuous sound needed before the first attempt.
+    /// Fresh sound needed before identifying a song.
     pub first_clip: f64,
     /// Longest clip ever sent.
     pub max_clip: f64,
-    /// Extra waits before the 2nd and 3rd attempt (so attempts at ~8, 12, 20 s).
+    /// Extra waits before the 2nd and 3rd attempt.
     pub retry_delays: Vec<f64>,
     /// After giving up, try again this long later if the music continues.
     pub not_found_cooldown: f64,
     pub recheck_every: f64,
     pub recheck_clip: f64,
+    /// Clip length for a quick confirmation after a gap.
+    pub quick_clip: f64,
+    /// Silence this long counts as a gap worth confirming after.
+    pub gap_min: f64,
+    /// Minimum spacing between two checks of the same song.
+    pub min_check_spacing: f64,
     /// Below this RMS counts as silence.
     pub silence_rms: f32,
     /// Silence this long pauses the clock.
@@ -41,19 +54,25 @@ pub struct EngineConfig {
     pub rate_limit_backoff: f64,
     pub tick: Duration,
     pub lead: f64,
+    /// Capture-to-ear delay for wired/built-in outputs.
     pub output_latency: f64,
+    /// Capture-to-ear delay when the source says the output is Bluetooth.
+    pub bluetooth_latency: f64,
     pub nudge: f64,
 }
 
 impl Default for EngineConfig {
     fn default() -> Self {
         EngineConfig {
-            first_clip: 8.0,
-            max_clip: 12.0,
-            retry_delays: vec![4.0, 8.0],
+            first_clip: 5.0,
+            max_clip: 10.0,
+            retry_delays: vec![3.0, 6.0],
             not_found_cooldown: 30.0,
-            recheck_every: 45.0,
-            recheck_clip: 6.0,
+            recheck_every: 20.0,
+            recheck_clip: 5.0,
+            quick_clip: 4.0,
+            gap_min: 0.35,
+            min_check_spacing: 3.0,
             silence_rms: 0.002,
             pause_after: 1.2,
             forget_after: 30.0,
@@ -61,6 +80,7 @@ impl Default for EngineConfig {
             tick: Duration::from_millis(100),
             lead: 0.15,
             output_latency: 0.03,
+            bluetooth_latency: 0.2,
             nudge: 0.0,
         }
     }
@@ -91,6 +111,8 @@ pub struct Snapshot {
     pub rate: f64,
     pub level: f32,
     pub nudge_ms: i64,
+    /// Output latency being compensated, in ms (Bluetooth is larger).
+    pub latency_ms: i64,
     /// A problem worth telling the user about (offline, capture failed).
     pub problem: Option<String>,
     /// Bumps whenever track or lyrics change, so a UI can skip re-rendering.
@@ -101,14 +123,24 @@ pub struct Snapshot {
     pub at: Option<Instant>,
 }
 
+/// What the OS says is playing (a hint, never the truth).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaHint {
+    pub title: String,
+    pub artist: String,
+}
+
 pub enum Command {
     /// Forget the song and listen again now.
     Retry,
     /// Shift timing by this many ms (positive = lyrics earlier).
     Nudge(i64),
     SetNudge(i64),
-    /// Swap the audio input (system ⇄ microphone).
-    SetSource(Arc<dyn AudioSource>, f64),
+    /// Swap the audio input (system ⇄ microphone) with its output latency
+    /// and its Bluetooth latency, in seconds (both 0 for the microphone).
+    SetSource(Arc<dyn AudioSource>, f64, f64),
+    /// The OS now-playing item changed.
+    NowPlaying(Option<MediaHint>),
     Shutdown,
 }
 
@@ -120,6 +152,8 @@ enum Purpose {
 
 struct Outcome {
     purpose: Purpose,
+    /// Which song was current when the check started (None for Initial).
+    for_track: Option<String>,
     clip_end: Instant,
     result: Result<Option<Recognition>, ProviderError>,
 }
@@ -147,30 +181,37 @@ impl LyricsService {
             }
         }
         let mut found = self.chain.lyrics(track).await?;
-        if let Some(l) = &mut found {
+        if let Some(l) = &mut found
+            && let (Some(a), Some(b)) = (track.duration_secs, l.duration_secs)
+            && (a - b).abs() > 3.0
+            && l.is_synced()
+        {
             // Timings for a different cut of the song are worse than none.
-            if let (Some(a), Some(b)) = (track.duration_secs, l.duration_secs)
-                && (a - b).abs() > 3.0
-                && l.is_synced()
-            {
-                log::info!("lyrics timed for {b:.0}s but track is {a:.0}s; showing plain");
-                if l.plain.is_none() {
-                    l.plain = Some(
-                        l.synced
-                            .iter()
-                            .map(|x| x.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    );
-                }
-                l.synced.clear();
+            log::info!("lyrics timed for {b:.0}s but track is {a:.0}s; showing plain");
+            if l.plain.is_none() {
+                l.plain = Some(
+                    l.synced
+                        .iter()
+                        .map(|x| x.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                );
             }
+            l.synced.clear();
         }
         if let Some(c) = &self.cache {
             c.put(track, found.as_ref());
         }
         Ok(found)
     }
+}
+
+/// Does the OS title plausibly describe this track? Lenient on purpose:
+/// players decorate titles ("Song (Official Video)", "Artist - Song").
+pub fn hint_matches(hint: &MediaHint, track: &Track) -> bool {
+    let h = normalize(&format!("{} {}", hint.artist, hint.title));
+    let t = normalize(&track.title);
+    !t.is_empty() && (h.contains(&t) || t.contains(&normalize(&hint.title)))
 }
 
 pub struct Engine {
@@ -183,10 +224,15 @@ pub struct Engine {
     current: Option<Current>,
     sound_since: Option<Instant>,
     silent_since: Option<Instant>,
+    /// Audio before this instant belongs to something else (an earlier song).
+    fresh_from: Instant,
     attempts: usize,
     next_attempt: Instant,
     in_flight: bool,
     last_check: Instant,
+    /// A quick confirmation is wanted as soon as there's enough fresh sound.
+    confirm: bool,
+    media: Option<MediaHint>,
     problem: Option<String>,
     content_rev: u64,
     results_tx: mpsc::UnboundedSender<Outcome>,
@@ -215,10 +261,13 @@ impl Engine {
             current: None,
             sound_since: None,
             silent_since: Some(now),
+            fresh_from: now,
             attempts: 0,
             next_attempt: now,
             in_flight: false,
             last_check: now,
+            confirm: false,
+            media: None,
             problem: None,
             content_rev: 0,
             results_tx,
@@ -230,6 +279,14 @@ impl Engine {
 
     fn secs(&self, t: Instant) -> f64 {
         t.saturating_duration_since(self.t0).as_secs_f64()
+    }
+
+    fn latency(&self) -> f64 {
+        if self.source.is_bluetooth() {
+            self.cfg.bluetooth_latency
+        } else {
+            self.cfg.output_latency
+        }
     }
 
     pub async fn run(mut self, mut cmds: mpsc::Receiver<Command>, out: watch::Sender<Snapshot>) {
@@ -252,6 +309,7 @@ impl Engine {
                 snap.phase,
                 snap.content_rev,
                 snap.nudge_ms,
+                snap.latency_ms,
                 snap.problem.clone(),
                 snap.rate == 0.0,
             );
@@ -269,15 +327,14 @@ impl Engine {
     pub fn snapshot(&self, now: Instant) -> Snapshot {
         let c = self.current.as_ref();
         let playing = self.phase == Phase::Synced;
+        let latency = self.latency();
         Snapshot {
             phase: self.phase,
             track: c.map(|c| c.track.clone()),
             lyrics: c.and_then(|c| c.lyrics.clone()),
             lyrics_loading: c.is_some_and(|c| c.lyrics_loading),
             position: c.map(|c| {
-                c.clock.position(self.secs(now)) - self.cfg.output_latency
-                    + self.cfg.lead
-                    + self.cfg.nudge
+                c.clock.position(self.secs(now)) - latency + self.cfg.lead + self.cfg.nudge
             }),
             rate: if playing {
                 c.map_or(0.0, |c| c.clock.rate())
@@ -286,6 +343,7 @@ impl Engine {
             },
             level: self.source.level(),
             nudge_ms: (self.cfg.nudge * 1000.0).round() as i64,
+            latency_ms: (latency * 1000.0).round() as i64,
             problem: self.problem.clone().or_else(|| self.source.error()),
             content_rev: self.content_rev,
             at: Some(now),
@@ -294,26 +352,63 @@ impl Engine {
 
     fn command(&mut self, c: Command, now: Instant) {
         match c {
-            Command::Retry => self.reset_listening(now),
+            Command::Retry => self.reidentify(now, true),
             Command::Nudge(ms) => self.cfg.nudge += ms as f64 / 1000.0,
             Command::SetNudge(ms) => self.cfg.nudge = ms as f64 / 1000.0,
-            Command::SetSource(s, latency) => {
+            Command::SetSource(s, latency, bluetooth) => {
                 self.source = s;
                 self.cfg.output_latency = latency;
-                self.reset_listening(now);
+                self.cfg.bluetooth_latency = bluetooth;
+                self.reidentify(now, true);
             }
+            Command::NowPlaying(hint) => self.on_media(hint, now),
             Command::Shutdown => {}
         }
     }
 
-    fn reset_listening(&mut self, now: Instant) {
+    fn on_media(&mut self, hint: Option<MediaHint>, now: Instant) {
+        let changed = hint != self.media;
+        self.media = hint;
+        if !changed {
+            return;
+        }
+        let Some(h) = self.media.clone() else { return };
+        let mismatch = self
+            .current
+            .as_ref()
+            .is_none_or(|c| !hint_matches(&h, &c.track));
+        if mismatch {
+            log::info!("player says \"{} – {}\"; identifying", h.artist, h.title);
+            // Only audio from now on belongs to the new item.
+            self.reidentify(now, true);
+        }
+    }
+
+    /// Drop the current song and identify whatever is playing, from audio
+    /// after `now` when `fresh` (the old song may still be in the buffer).
+    fn reidentify(&mut self, now: Instant, fresh: bool) {
         if self.current.take().is_some() {
             self.content_rev += 1;
         }
-        self.phase = Phase::Listening;
+        if fresh {
+            self.fresh_from = now;
+        }
         self.attempts = 0;
         self.next_attempt = now;
+        self.confirm = false;
         self.problem = None;
+        // Show "identifying" straight away if there is sound; otherwise wait for it.
+        self.phase = if self.sound_since.is_some() {
+            Phase::Identifying
+        } else {
+            Phase::Listening
+        };
+    }
+
+    /// Seconds of continuous sound that is also newer than `fresh_from`.
+    fn fresh_sound(&self, now: Instant) -> f64 {
+        self.sound_since
+            .map_or(0.0, |s| (now - s.max(self.fresh_from)).as_secs_f64())
     }
 
     pub fn tick(&mut self, now: Instant) {
@@ -328,18 +423,20 @@ impl Engine {
                 // New sound after silence: start fresh.
                 self.attempts = 0;
                 self.next_attempt = now;
+                if self.phase == Phase::Listening {
+                    self.phase = Phase::Identifying;
+                }
             }
             self.sound_since.get_or_insert(now);
             self.silent_since = None;
         }
-        let sound_for = self.sound_since.map_or(0.0, |s| (now - s).as_secs_f64());
+        let fresh = self.fresh_sound(now);
         let silent_for = self.silent_since.map_or(0.0, |s| (now - s).as_secs_f64());
 
         match self.phase {
             Phase::Listening | Phase::NotFound | Phase::Identifying => {
-                if !self.in_flight && sound_for >= self.cfg.first_clip && now >= self.next_attempt {
-                    let len = sound_for.min(self.cfg.max_clip);
-                    self.start(Purpose::Initial, len);
+                if !self.in_flight && fresh >= self.cfg.first_clip && now >= self.next_attempt {
+                    self.start(Purpose::Initial, fresh.min(self.cfg.max_clip));
                     self.phase = Phase::Identifying;
                 } else if !self.in_flight
                     && self.phase == Phase::Identifying
@@ -356,16 +453,30 @@ impl Engine {
                     .track
                     .duration_secs
                     .or(cur.lyrics.as_ref().and_then(|l| l.duration_secs));
-                if end.is_some_and(|d| cur.clock.position(t) > d + 2.0) {
-                    self.reset_listening(now);
+                if end.is_some_and(|d| cur.clock.position(t) > d + 1.0) {
+                    // The song is over; whatever plays next is a new song.
+                    self.reidentify(now, true);
                 } else if silent_for >= self.cfg.pause_after {
                     cur.clock.pause(silence_started.unwrap_or(t));
                     self.phase = Phase::Paused;
-                } else if !self.in_flight
-                    && (now - self.last_check).as_secs_f64() >= self.cfg.recheck_every
-                    && sound_for >= self.cfg.recheck_clip
-                {
-                    self.start(Purpose::Recheck, self.cfg.recheck_clip);
+                    self.confirm = true;
+                } else if silent_for >= self.cfg.gap_min {
+                    // A short gap: often a track change. Confirm once sound is back.
+                    self.confirm = true;
+                } else if !self.in_flight && now >= self.next_attempt {
+                    let since = (now - self.last_check).as_secs_f64();
+                    let (due, len) = if self.confirm {
+                        (
+                            since >= self.cfg.min_check_spacing.min(self.cfg.quick_clip),
+                            self.cfg.quick_clip,
+                        )
+                    } else {
+                        (since >= self.cfg.recheck_every, self.cfg.recheck_clip)
+                    };
+                    if due && fresh >= len {
+                        self.confirm = false;
+                        self.start(Purpose::Recheck, len);
+                    }
                 }
             }
             Phase::Paused => {
@@ -373,14 +484,9 @@ impl Engine {
                     let t = self.secs(now);
                     self.current.as_mut().unwrap().clock.resume(t);
                     self.phase = Phase::Synced;
-                    // Confirm position once enough fresh audio exists, since
-                    // the user may have seeked while paused.
-                    self.last_check = now
-                        - Duration::from_secs_f64(
-                            (self.cfg.recheck_every - self.cfg.recheck_clip).max(0.0),
-                        );
+                    self.confirm = true;
                 } else if silent_for >= self.cfg.forget_after {
-                    self.reset_listening(now);
+                    self.reidentify(now, false);
                 }
             }
         }
@@ -394,23 +500,63 @@ impl Engine {
         self.last_check = Instant::now();
         let tx = self.results_tx.clone();
         let rec = self.recognizers.clone();
+        let for_track = self.current.as_ref().map(|c| c.track.identity());
         tokio::spawn(async move {
             let clip: AudioClip = clip;
             let result = rec.recognize(&clip).await;
             let _ = tx.send(Outcome {
                 purpose,
+                for_track,
                 clip_end: clip.end,
                 result,
             });
         });
     }
 
+    fn adopt(&mut self, rec: Recognition, t: f64, now: Instant) {
+        log::info!(
+            "recognised {} – {} at {:.2}s via {}",
+            rec.track.artist,
+            rec.track.title,
+            rec.offset_secs,
+            rec.track.provider
+        );
+        let id = rec.track.identity();
+        let track = rec.track.clone();
+        self.current = Some(Current {
+            track: rec.track,
+            clock: SyncClock::new(rec.offset_secs, t),
+            lyrics: None,
+            lyrics_loading: true,
+            misses: 0,
+        });
+        self.content_rev += 1;
+        self.phase = Phase::Synced;
+        self.last_check = now;
+        self.confirm = false;
+        let svc = self.lyrics.clone();
+        let tx = self.lyrics_tx.clone();
+        tokio::spawn(async move {
+            let r = svc.get(&track).await;
+            let _ = tx.send((id, r));
+        });
+    }
+
     fn on_recognition(&mut self, o: Outcome, now: Instant) {
         self.in_flight = false;
         let t = self.secs(o.clip_end);
+        // Audio from before a known change is stale: ignore what it says.
+        if o.clip_end <= self.fresh_from {
+            return;
+        }
+        let current_id = self.current.as_ref().map(|c| c.track.identity());
+        if o.purpose == Purpose::Recheck && o.for_track != current_id {
+            return;
+        }
         match o.result {
             Ok(Some(rec)) => {
                 self.problem = None;
+                self.attempts = 0;
                 let same = self
                     .current
                     .as_ref()
@@ -428,33 +574,8 @@ impl Engine {
                         self.phase = Phase::Synced;
                     }
                 } else {
-                    log::info!(
-                        "recognised {} – {} at {:.2}s via {}",
-                        rec.track.artist,
-                        rec.track.title,
-                        rec.offset_secs,
-                        rec.track.provider
-                    );
-                    let id = rec.track.identity();
-                    let track = rec.track.clone();
-                    self.current = Some(Current {
-                        track: rec.track,
-                        clock: SyncClock::new(rec.offset_secs, t),
-                        lyrics: None,
-                        lyrics_loading: true,
-                        misses: 0,
-                    });
-                    self.content_rev += 1;
-                    self.phase = Phase::Synced;
-                    self.last_check = now;
-                    let svc = self.lyrics.clone();
-                    let tx = self.lyrics_tx.clone();
-                    tokio::spawn(async move {
-                        let r = svc.get(&track).await;
-                        let _ = tx.send((id, r));
-                    });
+                    self.adopt(rec, t, now);
                 }
-                self.attempts = 0;
             }
             Ok(None) | Err(_) => {
                 if let Err(e) = &o.result {
@@ -468,9 +589,7 @@ impl Engine {
                 if matches!(o.result, Err(ProviderError::RateLimited(_))) {
                     // Back off without using up attempts; the free endpoint
                     // throttles bursts (seen after ~20 requests in a minute).
-                    let wait = Duration::from_secs_f64(self.cfg.rate_limit_backoff);
-                    self.next_attempt = now + wait;
-                    self.last_check = now + wait;
+                    self.next_attempt = now + Duration::from_secs_f64(self.cfg.rate_limit_backoff);
                     return;
                 }
                 match o.purpose {
@@ -487,11 +606,18 @@ impl Engine {
                         }
                     }
                     Purpose::Recheck => {
+                        let no_match = o.result.is_ok();
                         if let Some(c) = self.current.as_mut() {
-                            c.misses += u32::from(o.result.is_ok());
-                            // Three unrecognisable checks in a row: the song changed to something unknown.
-                            if c.misses >= 3 {
-                                self.reset_listening(now);
+                            c.misses += u32::from(no_match);
+                            if c.misses >= 2 {
+                                // Two misses in a row: this isn't the song we
+                                // think. Identify what's playing instead.
+                                log::info!("rechecks stopped matching; re-identifying");
+                                self.reidentify(now, false);
+                            } else if no_match {
+                                self.confirm = true;
+                                self.next_attempt =
+                                    now + Duration::from_secs_f64(self.cfg.min_check_spacing);
                             }
                         }
                     }
@@ -527,7 +653,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    /// A "player" at a known position that can go silent.
+    /// A "player" that can go silent.
     struct FakeSource {
         silent: AtomicBool,
     }
@@ -543,12 +669,12 @@ mod tests {
         }
     }
 
-    /// Recognises by reading the true position off the fake player's clock.
+    /// Recognises whatever song is set, reading the true position off a clock.
     struct FakeRecognizer {
         start: Instant,
         song_start_pos: f64,
         calls: AtomicUsize,
-        answer: Mutex<bool>,
+        song: Mutex<Option<&'static str>>,
     }
     #[async_trait]
     impl Recognizer for FakeRecognizer {
@@ -558,11 +684,11 @@ mod tests {
         async fn recognize(&self, clip: &AudioClip) -> Result<Option<Recognition>, ProviderError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(30)).await;
-            if !*self.answer.lock().unwrap() {
+            let Some(title) = *self.song.lock().unwrap() else {
                 return Ok(None);
-            }
+            };
             Ok(Some(Recognition {
-                track: track(),
+                track: track(title),
                 offset_secs: self.song_start_pos + (clip.end - self.start).as_secs_f64(),
             }))
         }
@@ -583,9 +709,9 @@ mod tests {
         }
     }
 
-    fn track() -> Track {
+    fn track(title: &str) -> Track {
         Track {
-            title: "T".into(),
+            title: title.into(),
             artist: "A".into(),
             album: None,
             duration_secs: Some(200.0),
@@ -603,29 +729,27 @@ mod tests {
             not_found_cooldown: 5.0,
             recheck_every: 60.0,
             recheck_clip: 0.2,
+            quick_clip: 0.2,
+            min_check_spacing: 0.1,
             pause_after: 0.3,
             tick: Duration::from_millis(20),
             lead: 0.0,
             output_latency: 0.0,
+            bluetooth_latency: 0.0,
             ..EngineConfig::default()
         }
     }
 
-    async fn wait_for(rx: &mut watch::Receiver<Snapshot>, phase: Phase) -> Snapshot {
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if rx.borrow().phase == phase {
-                    return rx.borrow().clone();
-                }
-                rx.changed().await.unwrap();
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("never reached {phase:?}, stuck in {:?}", rx.borrow().phase))
+    struct Rig {
+        src: Arc<FakeSource>,
+        rec: Arc<FakeRecognizer>,
+        cmd: mpsc::Sender<Command>,
+        rx: watch::Receiver<Snapshot>,
+        start: Instant,
+        h: tokio::task::JoinHandle<()>,
     }
 
-    #[tokio::test]
-    async fn listens_syncs_pauses_and_resumes() {
+    fn rig(song: Option<&'static str>, cfg: EngineConfig) -> Rig {
         let start = Instant::now();
         let src = Arc::new(FakeSource {
             silent: AtomicBool::new(false),
@@ -634,10 +758,10 @@ mod tests {
             start,
             song_start_pos: 50.0,
             calls: AtomicUsize::new(0),
-            answer: Mutex::new(true),
+            song: Mutex::new(song),
         });
         let engine = Engine::new(
-            cfg(),
+            cfg,
             src.clone(),
             RecognizerChain {
                 recognizers: vec![rec.clone()],
@@ -650,73 +774,185 @@ mod tests {
                 cache: None,
             },
         );
-        let (cmd_tx, cmd_rx) = mpsc::channel(4);
-        let (tx, mut rx) = watch::channel(engine.snapshot(Instant::now()));
+        let (cmd, cmd_rx) = mpsc::channel(4);
+        let (tx, rx) = watch::channel(engine.snapshot(Instant::now()));
         let h = tokio::spawn(engine.run(cmd_rx, tx));
+        Rig {
+            src,
+            rec,
+            cmd,
+            rx,
+            start,
+            h,
+        }
+    }
 
-        let s = wait_for(&mut rx, Phase::Synced).await;
-        assert_eq!(s.track.unwrap().title, "T");
-        // Lyrics arrive right after.
+    async fn wait_until(
+        rx: &mut watch::Receiver<Snapshot>,
+        what: &str,
+        f: impl Fn(&Snapshot) -> bool,
+    ) -> Snapshot {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if f(&rx.borrow()) {
+                    return rx.borrow().clone();
+                }
+                rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("never saw {what}; last phase {:?}", rx.borrow().phase))
+    }
+
+    async fn wait_for(rx: &mut watch::Receiver<Snapshot>, phase: Phase) -> Snapshot {
+        wait_until(rx, &format!("{phase:?}"), |s| s.phase == phase).await
+    }
+
+    fn title(s: &Snapshot) -> Option<String> {
+        s.track.as_ref().map(|t| t.title.clone())
+    }
+
+    #[tokio::test]
+    async fn listens_syncs_pauses_and_resumes() {
+        let mut r = rig(Some("T"), cfg());
+        let s = wait_for(&mut r.rx, Phase::Synced).await;
+        assert_eq!(title(&s).unwrap(), "T");
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let s = rx.borrow().clone();
+        let s = r.rx.borrow().clone();
         assert!(s.lyrics.is_some());
-        let truth = 50.0 + (s.at.unwrap() - start).as_secs_f64();
+        let truth = 50.0 + (s.at.unwrap() - r.start).as_secs_f64();
         assert!(
             (s.position.unwrap() - truth).abs() < 0.01,
             "position {:?} vs {truth}",
             s.position
         );
 
-        src.silent.store(true, Ordering::SeqCst);
-        let paused = wait_for(&mut rx, Phase::Paused).await;
+        r.src.silent.store(true, Ordering::SeqCst);
+        let paused = wait_for(&mut r.rx, Phase::Paused).await;
         assert_eq!(paused.rate, 0.0);
 
-        src.silent.store(false, Ordering::SeqCst);
-        wait_for(&mut rx, Phase::Synced).await;
+        r.src.silent.store(false, Ordering::SeqCst);
+        wait_for(&mut r.rx, Phase::Synced).await;
 
-        cmd_tx.send(Command::Nudge(-200)).await.unwrap();
+        r.cmd.send(Command::Nudge(-200)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(60)).await;
-        assert_eq!(rx.borrow().nudge_ms, -200);
+        assert_eq!(r.rx.borrow().nudge_ms, -200);
 
-        cmd_tx.send(Command::Shutdown).await.unwrap();
-        h.await.unwrap();
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
     }
 
     #[tokio::test]
     async fn gives_up_after_retries_without_hammering() {
-        let start = Instant::now();
-        let src = Arc::new(FakeSource {
-            silent: AtomicBool::new(false),
-        });
-        let rec = Arc::new(FakeRecognizer {
-            start,
-            song_start_pos: 0.0,
-            calls: AtomicUsize::new(0),
-            answer: Mutex::new(false),
-        });
-        let engine = Engine::new(
-            cfg(),
-            src,
-            RecognizerChain {
-                recognizers: vec![rec.clone()],
-                fallback_on_no_match: false,
-            },
-            LyricsService {
-                chain: LyricsChain { providers: vec![] },
-                cache: None,
-            },
-        );
-        let (cmd_tx, cmd_rx) = mpsc::channel(4);
-        let (tx, mut rx) = watch::channel(engine.snapshot(Instant::now()));
-        let h = tokio::spawn(engine.run(cmd_rx, tx));
-        wait_for(&mut rx, Phase::NotFound).await;
+        let mut r = rig(None, cfg());
+        wait_for(&mut r.rx, Phase::NotFound).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(
-            rec.calls.load(Ordering::SeqCst),
+            r.rec.calls.load(Ordering::SeqCst),
             2,
             "one try plus one retry, then cooldown"
         );
-        cmd_tx.send(Command::Shutdown).await.unwrap();
-        h.await.unwrap();
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn player_title_change_switches_song_without_going_idle() {
+        let mut r = rig(Some("First"), cfg());
+        wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        r.cmd
+            .send(Command::NowPlaying(Some(MediaHint {
+                title: "First".into(),
+                artist: "A".into(),
+            })))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            title(&r.rx.borrow()).as_deref(),
+            Some("First"),
+            "a matching title changes nothing"
+        );
+
+        *r.rec.song.lock().unwrap() = Some("Second");
+        r.cmd
+            .send(Command::NowPlaying(Some(MediaHint {
+                title: "Second (Official Video)".into(),
+                artist: "A".into(),
+            })))
+            .await
+            .unwrap();
+        // Old lyrics go at once, and the engine goes straight to identifying.
+        let s = wait_until(&mut r.rx, "old song dropped", |s| s.track.is_none()).await;
+        assert_eq!(s.phase, Phase::Identifying);
+        wait_until(&mut r.rx, "Second", |s| {
+            title(s).as_deref() == Some("Second")
+        })
+        .await;
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_gap_triggers_a_quick_check_that_catches_the_new_song() {
+        let mut c = cfg();
+        c.gap_min = 0.05;
+        let mut r = rig(Some("First"), c);
+        wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        // A short gap, like a track change, too short to count as a pause.
+        *r.rec.song.lock().unwrap() = Some("Second");
+        r.src.silent.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        r.src.silent.store(false, Ordering::SeqCst);
+        let s = wait_until(&mut r.rx, "Second", |s| {
+            title(s).as_deref() == Some("Second")
+        })
+        .await;
+        assert_eq!(s.phase, Phase::Synced);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rechecks_that_stop_matching_lead_to_reidentifying() {
+        let mut c = cfg();
+        c.recheck_every = 0.2;
+        let mut r = rig(Some("First"), c);
+        wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        *r.rec.song.lock().unwrap() = None;
+        let s = wait_until(&mut r.rx, "song dropped", |s| s.track.is_none()).await;
+        assert_ne!(
+            s.phase,
+            Phase::Listening,
+            "sound is playing, so it must not show the idle screen"
+        );
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[test]
+    fn hints_match_decorated_titles() {
+        let t = track("Hote Tak");
+        assert!(hint_matches(
+            &MediaHint {
+                title: "Hote Tak (From \"Metro... In Dino\")".into(),
+                artist: "Pritam".into()
+            },
+            &t
+        ));
+        assert!(hint_matches(
+            &MediaHint {
+                title: "Papon - Hote Tak | Official Video".into(),
+                artist: "T-Series".into()
+            },
+            &t
+        ));
+        assert!(!hint_matches(
+            &MediaHint {
+                title: "Khat".into(),
+                artist: "Navjot Ahuja".into()
+            },
+            &t
+        ));
     }
 }

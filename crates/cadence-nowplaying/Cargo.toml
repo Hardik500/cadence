@@ -1,0 +1,12 @@
+[package]
+name = "cadence-nowplaying"
+description = "Reads the OS now-playing title as a hint that the song changed (Windows media controls)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Media_Control", "Foundation"] }

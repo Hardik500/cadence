@@ -24,6 +24,8 @@ struct Cli {
 enum Cmd {
     /// List audio devices.
     Devices,
+    /// Print what the OS media controls say is playing (Windows).
+    Nowplaying,
     /// Record system audio (or the mic) to a 16 kHz mono WAV.
     Capture {
         #[arg(long, default_value_t = 10.0)]
@@ -86,9 +88,14 @@ enum Cmd {
         pause_at: Option<f64>,
         #[arg(long, default_value_t = 5.0)]
         pause_for: f64,
-        /// Re-check interval (default 45 s, shorten to exercise drift correction).
-        #[arg(long, default_value_t = 45.0)]
+        /// Re-check interval.
+        #[arg(long, default_value_t = 20.0)]
         recheck: f64,
+        /// Switch to this file (from its start) at --next-at seconds, after a short gap.
+        #[arg(long)]
+        next: Option<PathBuf>,
+        #[arg(long, default_value_t = 30.0)]
+        next_at: f64,
     },
     /// Listen live and print each lyric line as it is sung.
     Listen {
@@ -102,6 +109,10 @@ async fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
     let r = match cli.cmd {
+        Cmd::Nowplaying => {
+            println!("{:?}", cadence_nowplaying::current());
+            Ok(())
+        }
         Cmd::Devices => {
             for d in cadence_audio::list_devices() {
                 println!("{d}");
@@ -141,6 +152,8 @@ async fn main() {
             pause_at,
             pause_for,
             recheck,
+            next,
+            next_at,
         } => {
             sync_test(
                 file,
@@ -149,6 +162,7 @@ async fn main() {
                 seek_at.zip(seek_to),
                 pause_at.map(|p| (p, pause_for)),
                 recheck,
+                next.map(|n| (n, next_at)),
             )
             .await
         }
@@ -397,7 +411,7 @@ async fn lyrics(artist: String, title: String, duration: Option<f64>) -> Result<
 
 /// Plays a decoded file into the engine in real time, as if captured.
 struct FilePlayback {
-    samples: Vec<f32>,
+    samples: Mutex<Vec<f32>>,
     state: Mutex<Play>,
 }
 
@@ -432,9 +446,10 @@ impl AudioSource for FilePlayback {
         let now = Instant::now();
         let s = self.state.lock().unwrap();
         let pos = s.pos + now.saturating_duration_since(s.since).as_secs_f64();
-        let end = ((pos * SAMPLE_RATE as f64) as usize).min(self.samples.len());
+        let samples = self.samples.lock().unwrap();
+        let end = ((pos * SAMPLE_RATE as f64) as usize).min(samples.len());
         let n = (secs * SAMPLE_RATE as f64) as usize;
-        let mut v = self.samples[end.saturating_sub(n)..end].to_vec();
+        let mut v = samples[end.saturating_sub(n)..end].to_vec();
         if s.silent_until.is_some_and(|u| now < u) {
             v.iter_mut().for_each(|x| *x = 0.0);
         }
@@ -452,10 +467,16 @@ async fn sync_test(
     seek: Option<(f64, f64)>,
     pause: Option<(f64, f64)>,
     recheck: f64,
+    next: Option<(PathBuf, f64)>,
 ) -> Result<(), String> {
     let samples = decode::decode_16k_mono(&file)?;
+    let next = match next {
+        Some((f, at)) => Some((decode::decode_16k_mono(&f)?, at)),
+        None => None,
+    };
+    let mut did_next = false;
     let play = Arc::new(FilePlayback {
-        samples,
+        samples: Mutex::new(samples),
         state: Mutex::new(Play {
             pos: start,
             since: Instant::now(),
@@ -498,6 +519,29 @@ async fn sync_test(
             let _ = at;
             play.seek(to);
             did_seek = true;
+        }
+        if let Some((n, at)) = next
+            .as_ref()
+            .filter(|_| !did_next)
+            .filter(|(_, at)| el >= *at)
+        {
+            println!("{el:6.1}s  >> next track (after a 0.6 s gap)");
+            let _ = at;
+            *play.samples.lock().unwrap() = n.clone();
+            play.seek(0.0);
+            play.pause(0.6);
+            did_next = true;
+        }
+        if let Some((n, _)) = next
+            .as_ref()
+            .filter(|_| !did_next)
+            .filter(|(_, at)| el >= *at)
+        {
+            println!("{el:6.1}s  >> next track (after a 0.6 s gap)");
+            *play.samples.lock().unwrap() = n.clone();
+            play.seek(0.0);
+            play.pause(0.6);
+            did_next = true;
         }
         if let Some((_, len)) = pause.filter(|_| !did_pause).filter(|(at, _)| el >= *at) {
             println!("{el:6.1}s  >> pausing playback for {len} s");
@@ -568,6 +612,7 @@ fn initial() -> Snapshot {
         rate: 0.0,
         level: 0.0,
         nudge_ms: 0,
+        latency_ms: 0,
         problem: None,
         content_rev: 0,
         at: None,

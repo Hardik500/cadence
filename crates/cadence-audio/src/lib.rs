@@ -139,6 +139,18 @@ fn describe(d: &cpal::Device) -> String {
         .unwrap_or_else(|_| "unknown device".into())
 }
 
+fn is_bluetooth(d: &cpal::Device) -> bool {
+    let Ok(desc) = d.description() else {
+        return false;
+    };
+    if desc.interface_type() == cpal::InterfaceType::Bluetooth {
+        return true;
+    }
+    // Bluetooth LE Audio and some drivers don't report it; the name often does.
+    let n = desc.name().to_lowercase();
+    n.contains("bluetooth") || n.contains("airpods") || n.contains("hands-free")
+}
+
 fn pick_device(
     input: AudioInput,
     host: &cpal::Host,
@@ -199,6 +211,11 @@ fn open(
     let host = host();
     let (device, cfg) = pick_device(input, &host)?;
     let name = describe(&device);
+    let bt = is_bluetooth(&device);
+    ring.set_bluetooth(input == AudioInput::System && bt);
+    if bt {
+        log::info!("{name} is Bluetooth; compensating for its extra delay");
+    }
     let fmt = cfg.sample_format();
     let sc: cpal::StreamConfig = cfg.into();
     let stream = match fmt {
@@ -263,7 +280,8 @@ pub fn list_devices() -> Vec<String> {
     let h = host();
     let mut v = vec![format!("host: {:?}", h.id())];
     if let Some(d) = h.default_output_device() {
-        v.push(format!("default output: {}", describe(&d)));
+        let bt = if is_bluetooth(&d) { " (Bluetooth)" } else { "" };
+        v.push(format!("default output: {}{bt}", describe(&d)));
     }
     if let Some(d) = h.default_input_device() {
         v.push(format!("default input: {}", describe(&d)));

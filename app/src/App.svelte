@@ -59,6 +59,8 @@
 
 <svelte:window onkeydown={keydown} />
 
+<!-- The window itself is the drag surface in compact mode, and hovering it reveals the controls. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <main
   class:compact
   class:mac
@@ -105,12 +107,14 @@
     {:else if phase === "synced" || phase === "paused"}
       <div class="center">
         <p class="lead">No lyrics for this one</p>
-        <p class="sub">{s?.lyrics?.instrumental ? "It's an instrumental." : "Nobody has added lyrics for this song yet."}</p>
+        <p class="sub">
+          {#if compact && s?.track}{s.track.title} by {s.track.artist}{:else}{s?.lyrics?.instrumental ? "It's an instrumental." : "Nobody has added lyrics for this song yet."}{/if}
+        </p>
       </div>
     {:else if phase === "notFound"}
       <div class="center">
         <p class="lead">Couldn't find this song</p>
-        <p class="sub">It may be too new, too rare, or too quiet to recognise.</p>
+        <p class="sub why">It may be too new, too rare, or too quiet to recognise.</p>
         <button class="pill" onclick={() => invoke("retry")}>Try again</button>
       </div>
     {:else}
@@ -118,12 +122,10 @@
         <div class="wave" class:busy={phase === "identifying"} style="--lvl:{Math.min(1, (s?.level ?? 0) * 8)}">
           <i></i><i></i><i></i><i></i><i></i>
         </div>
-        {#if !compact}
-          <p class="lead">{phase === "identifying" ? "Listening closely…" : "Play something"}</p>
-          <p class="sub">
-            {s?.input === "microphone" ? "Listening to the music around you." : "Cadence follows whatever this computer is playing."}
-          </p>
-        {/if}
+        <p class="lead">{phase === "identifying" ? "Listening closely…" : "Play something"}</p>
+        <p class="sub">
+          {s?.input === "microphone" ? "Listening to the music around you." : "Cadence follows whatever this computer is playing."}
+        </p>
       </div>
     {/if}
   </section>
@@ -229,7 +231,19 @@
   .nudge button:hover { background: rgba(255, 255, 255, 0.12); }
 
   .compact header { display: none; }
-  .compact .center { flex-direction: row; align-items: center; padding: 0 24px; }
+  /* Compact: one short line of status, clear of the controls on the right. */
+  .compact .center { justify-content: center; padding: 0 116px 0 24px; gap: 2px; }
+  .compact .lead, .compact .sub { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .compact .lead { margin: 0; font-size: 19px; }
+  .compact .sub { font-size: 13px; }
+  .compact .pill { margin-top: 6px; padding: 4px 12px; font-size: 12px; }
+  .compact .wave { display: none; }
+  .compact .plain { padding: 10px 116px 10px 24px; }
+  .compact .plain p { font-size: 17px; margin-bottom: 4px; }
+  .compact .plain .note { display: none; }
+  .compact .why { display: none; }
+  .compact .plain p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .compact .problem { position: absolute; left: 12px; right: 116px; top: 8px; margin: 0; padding: 3px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(0, 0, 0, 0.45); }
   .compact .controls { bottom: 50%; transform: translateY(50%); }
 
   .previewtag { position: absolute; left: 12px; bottom: 10px; z-index: 4; font-size: 11px; color: var(--ink-3); }

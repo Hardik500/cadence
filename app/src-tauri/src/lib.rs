@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use cadence_audio::Capture;
 use cadence_core::cache::LyricsCache;
 use cadence_core::config::{AudioInput, Paths, Settings};
-use cadence_core::engine::{Command, Engine, EngineConfig, LyricsService, Snapshot};
+use cadence_core::engine::{Command, Engine, EngineConfig, LyricsService, MediaHint, Snapshot};
 use cadence_core::{AudioSource, Ring};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -31,6 +31,9 @@ struct AppState {
     palette: Mutex<Option<palette::Palette>>,
     menu: Mutex<Option<TrayChecks>>,
 }
+
+/// Keeps the now-playing watcher alive for the app's lifetime.
+struct NowPlayingWatch(#[allow(dead_code)] Mutex<Option<std::sync::mpsc::Sender<()>>>);
 
 struct TrayChecks {
     system: CheckMenuItem<tauri::Wry>,
@@ -79,6 +82,13 @@ fn latency_for(input: AudioInput, s: &Settings) -> f64 {
         // The mic hears the speakers, so there is nothing to compensate.
         AudioInput::Microphone => 0.0,
         AudioInput::System => s.sync.output_latency_ms as f64 / 1000.0,
+    }
+}
+
+fn bluetooth_latency_for(input: AudioInput, s: &Settings) -> f64 {
+    match input {
+        AudioInput::Microphone => 0.0,
+        AudioInput::System => s.sync.bluetooth_latency_ms as f64 / 1000.0,
     }
 }
 
@@ -210,10 +220,10 @@ async fn apply_input(
     state: Arc<AppState>,
     input: AudioInput,
 ) -> Result<(), String> {
-    let latency = {
+    let (latency, bluetooth) = {
         let mut s = state.settings.lock().unwrap();
         s.audio.input = input;
-        latency_for(input, &s)
+        (latency_for(input, &s), bluetooth_latency_for(input, &s))
     };
     state.save();
     // Stop the old stream before opening the new one.
@@ -224,7 +234,7 @@ async fn apply_input(
     *state.capture.lock().unwrap() = cap;
     state
         .cmd
-        .send(Command::SetSource(src, latency))
+        .send(Command::SetSource(src, latency, bluetooth))
         .await
         .map_err(|e| e.to_string())?;
     if let Some(m) = state.menu.lock().unwrap().as_ref() {
@@ -379,6 +389,22 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Log to `cadence.log` next to the lyrics cache (replaced on each launch),
+/// so a problem can be diagnosed from a release build with no console.
+fn init_logging() {
+    let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if let Some(p) = Paths::system() {
+        let file = p.cache_dir.parent().map(|d| d.join("cadence.log"));
+        if let Some(f) = file
+            && std::fs::create_dir_all(f.parent().unwrap()).is_ok()
+            && let Ok(h) = std::fs::File::create(&f)
+        {
+            b.target(env_logger::Target::Pipe(Box::new(h)));
+        }
+    }
+    let _ = b.try_init();
+}
+
 /// A monochrome glyph for the macOS menu bar; the full-colour icon elsewhere,
 /// where tray icons sit on both light and dark taskbars.
 fn tray_icon(app: &AppHandle) -> tauri::image::Image<'static> {
@@ -394,7 +420,7 @@ fn tray_icon(app: &AppHandle) -> tauri::image::Image<'static> {
 }
 
 pub fn run() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    init_logging();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -428,6 +454,7 @@ pub fn run() {
             let cfg = EngineConfig {
                 lead: settings.sync.lead_ms as f64 / 1000.0,
                 output_latency: latency_for(settings.audio.input, &settings),
+                bluetooth_latency: bluetooth_latency_for(settings.audio.input, &settings),
                 nudge: settings.sync.nudge_ms as f64 / 1000.0,
                 recheck_every: settings.sync.recheck_secs.max(10) as f64,
                 ..EngineConfig::default()
@@ -455,6 +482,17 @@ pub fn run() {
                 menu: Mutex::new(None),
             });
             app.manage(state.clone());
+
+            // The OS now-playing title, as a hint that the song changed.
+            let hint_tx = state.cmd.clone();
+            let stop = cadence_nowplaying::watch(move |np| {
+                let hint = np.map(|n| MediaHint {
+                    title: n.title,
+                    artist: n.artist,
+                });
+                let _ = hint_tx.blocking_send(Command::NowPlaying(hint));
+            });
+            app.manage(NowPlayingWatch(Mutex::new(Some(stop))));
 
             // Forward engine snapshots to the window, and fetch cover colours per song.
             let handle = app.handle().clone();

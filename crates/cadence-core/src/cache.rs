@@ -35,6 +35,8 @@ impl LyricsCache {
 
     fn path(&self, track: &Track) -> PathBuf {
         let mut h = Sha256::new();
+        // v2: lyrics are now chosen by consensus timing; don't reuse 0.1.0 picks.
+        h.update(b"v2|");
         h.update(track.identity().as_bytes());
         // Different cuts of a song have different timings.
         if let Some(d) = track.duration_secs {

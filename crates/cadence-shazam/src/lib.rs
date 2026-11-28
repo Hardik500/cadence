@@ -25,6 +25,8 @@ const ID: &str = "shazam";
 pub struct Shazam {
     http: reqwest::Client,
     endpoint: String,
+    /// Apple Music track id → duration, so re-checks don't look it up again.
+    durations: std::sync::Mutex<std::collections::HashMap<String, Option<f64>>>,
 }
 
 impl Default for Shazam {
@@ -42,6 +44,7 @@ impl Shazam {
                 .build()
                 .expect("http client"),
             endpoint: "https://amp.shazam.com/discovery/v5/en/US/android/-/tag".into(),
+            durations: Default::default(),
         }
     }
 
@@ -111,8 +114,57 @@ impl Recognizer for Shazam {
         let max = 12.0;
         let sent = clip.duration_secs().min(max);
         let v = self.query(clip).await?;
-        Ok(parse_response(&v, sent))
+        let mut rec = parse_response(&v, sent);
+        // Shazam doesn't return the length; Apple's public lookup does, and
+        // the length is what picks the right lyrics upload.
+        if let Some(r) = rec.as_mut()
+            && let Some(id) = apple_track_id(&v)
+        {
+            r.track.duration_secs = self.duration(&id).await;
+        }
+        Ok(rec)
     }
+}
+
+impl Shazam {
+    async fn duration(&self, apple_id: &str) -> Option<f64> {
+        if let Some(d) = self.durations.lock().unwrap().get(apple_id) {
+            return *d;
+        }
+        let d = async {
+            let v: Value = self
+                .http
+                .get("https://itunes.apple.com/lookup")
+                .query(&[("id", apple_id)])
+                .timeout(Duration::from_secs(4))
+                .send()
+                .await
+                .ok()?
+                .json()
+                .await
+                .ok()?;
+            v.pointer("/results/0/trackTimeMillis")?
+                .as_f64()
+                .map(|ms| ms / 1000.0)
+        }
+        .await;
+        self.durations
+            .lock()
+            .unwrap()
+            .insert(apple_id.to_string(), d);
+        d
+    }
+}
+
+/// The Apple Music track id Shazam links to, if any.
+pub fn apple_track_id(v: &Value) -> Option<String> {
+    v.pointer("/track/hub/actions")?
+        .as_array()?
+        .iter()
+        .find(|a| a.get("type").and_then(Value::as_str) == Some("applemusicplay"))?
+        .get("id")?
+        .as_str()
+        .map(str::to_string)
 }
 
 /// Turn Shazam's JSON into a [`Recognition`]. `sent_secs` is the length of the

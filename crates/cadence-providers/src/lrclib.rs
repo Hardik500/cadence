@@ -34,14 +34,33 @@ impl Lrclib {
         }
     }
 
+    /// Every record LRCLIB has for this title (by `track_name`, then by a
+    /// free-text query with the artist if that finds nothing).
     pub async fn search(&self, track: &Track) -> Result<Vec<Record>, ProviderError> {
+        let title = clean_title(&track.title);
+        // Title only first: uploads credit artists inconsistently ("Pritam" vs
+        // "Pritam, Papon, …") and a narrow query can return only the outliers.
+        let mut found = self.query(&[("track_name", title.as_str())]).await?;
+        if best(track, &found).is_none() {
+            let artist = track
+                .artist
+                .split([',', '&', '/', ';'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            found.extend(
+                self.query(&[("q", format!("{title} {artist}").as_str())])
+                    .await?,
+            );
+        }
+        Ok(found)
+    }
+
+    async fn query(&self, params: &[(&str, &str)]) -> Result<Vec<Record>, ProviderError> {
         let resp = self
             .http
             .get(format!("{}/api/search", self.base))
-            .query(&[
-                ("track_name", track.title.as_str()),
-                ("artist_name", track.artist.as_str()),
-            ])
+            .query(params)
             .send()
             .await
             .map_err(|e| ProviderError::Network(e.to_string()))?;
@@ -60,45 +79,146 @@ impl Lrclib {
     }
 }
 
-/// Pick the best record: right song, synced if possible, closest duration.
+/// Pick the best record. LRCLIB often holds several uploads of one song with
+/// different timings (and sometimes a wrong duration), so:
+/// 1. keep records for the same title and artist, synced ones if any exist;
+/// 2. keep those within 3 s of the track's duration, or, when the recognizer
+///    gave none, of the median duration across uploads (drops odd cuts);
+/// 3. among several, take the one whose line timings agree most with the
+///    others (the medoid), so one badly timed upload can't win.
 pub fn best(track: &Track, records: &[Record]) -> Option<Record> {
     let title = normalize(&track.title);
-    let artist = normalize(&track.artist);
-    let primary = |a: &str| {
-        a.split([',', '&'])
-            .next()
-            .map(normalize)
-            .unwrap_or_default()
-    };
-    records
+    let cands: Vec<&Record> = records
         .iter()
         .filter(|r| {
             let rt = normalize(&r.track_name);
-            let ra = normalize(&r.artist_name);
-            (rt == title || rt.starts_with(&title) || title.starts_with(&rt))
-                && (ra == artist
-                    || ra.contains(&primary(&track.artist))
-                    || artist.contains(&primary(&r.artist_name)))
+            let title_ok = rt == title || rt.starts_with(&title) || title.starts_with(&rt);
+            // Same length as the recognised recording is strong evidence on
+            // its own: uploads credit artists very differently.
+            let same_cut = matches!((track.duration_secs, r.duration), (Some(a), Some(b)) if (a - b).abs() <= 2.0);
+            title_ok && (artists_overlap(&track.artist, &r.artist_name) || same_cut)
         })
-        .min_by(|a, b| score(track, a).total_cmp(&score(track, b)))
+        .collect();
+    let synced: Vec<&Record> = cands.iter().copied().filter(|r| is_synced(r)).collect();
+    let mut pool = if synced.is_empty() { cands } else { synced };
+    if pool.is_empty() {
+        return None;
+    }
+    let reference = track
+        .duration_secs
+        .or_else(|| median(pool.iter().filter_map(|r| r.duration).collect()));
+    if let Some(d) = reference {
+        let near: Vec<&Record> = pool
+            .iter()
+            .copied()
+            .filter(|r| r.duration.is_some_and(|x| (x - d).abs() <= 3.0))
+            .collect();
+        if !near.is_empty() {
+            pool = near;
+        }
+    }
+    let album_bonus = |r: &Record| match (&track.album, &r.album_name) {
+        (Some(a), Some(b)) if normalize(a) == normalize(b) => 1.0,
+        _ => 0.0,
+    };
+    let dur_err = |r: &Record| match (reference, r.duration) {
+        (Some(a), Some(b)) => (a - b).abs(),
+        _ => 0.0,
+    };
+    if pool.len() >= 3 && is_synced(pool[0]) {
+        let times: Vec<Vec<f64>> = pool.iter().map(|r| first_times(r)).collect();
+        let score = |i: usize| -> f64 {
+            (0..pool.len())
+                .filter(|&j| j != i)
+                .map(|j| timing_distance(&times[i], &times[j]))
+                .sum::<f64>()
+                + dur_err(pool[i]) * 0.1
+                - album_bonus(pool[i]) * 0.05
+        };
+        let i = (0..pool.len()).min_by(|&a, &b| score(a).total_cmp(&score(b)))?;
+        return Some(pool[i].clone());
+    }
+    pool.into_iter()
+        .min_by(|a, b| (dur_err(a) - album_bonus(a)).total_cmp(&(dur_err(b) - album_bonus(b))))
         .cloned()
 }
 
-fn score(track: &Track, r: &Record) -> f64 {
-    let synced = r
-        .synced_lyrics
+/// "Hote Tak (From \"Metro... In Dino\")" → "Hote Tak": players and
+/// recognizers decorate titles in ways uploads don't.
+pub fn clean_title(t: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in t.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.split(" - ").next().unwrap_or(&out).trim().to_string();
+    if out.is_empty() {
+        t.trim().to_string()
+    } else {
+        out
+    }
+}
+
+/// Do two artist credits share a name? "Shafqat Amanat Ali & Clinton Cerejo"
+/// and "Shafqat Amanat Ali Khan; Clinton Cerejo" do; "Papon" and "Pritam,
+/// Papon, Ghalib" do.
+fn artists_overlap(a: &str, b: &str) -> bool {
+    let names = |s: &str| -> Vec<String> {
+        s.split([',', '&', '/', ';', '+'])
+            .flat_map(|p| {
+                p.split(" feat. ")
+                    .flat_map(|q| q.split(" ft. "))
+                    .flat_map(|q| q.split(" x "))
+            })
+            .map(normalize)
+            .filter(|n| !n.is_empty())
+            .collect()
+    };
+    let (na, nb) = (names(a), names(b));
+    na.iter().any(|x| {
+        nb.iter()
+            .any(|y| x == y || x.starts_with(&format!("{y} ")) || y.starts_with(&format!("{x} ")))
+    })
+}
+
+fn is_synced(r: &Record) -> bool {
+    r.synced_lyrics
         .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let mut s = if synced { 0.0 } else { 1000.0 };
-    if let (Some(a), Some(b)) = (track.duration_secs, r.duration) {
-        s += (a - b).abs();
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Times of the first few sung (non-empty) lines.
+fn first_times(r: &Record) -> Vec<f64> {
+    r.synced_lyrics
+        .as_deref()
+        .map(parse_lrc)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| {
+            !l.text.trim().is_empty() && !(l.text.starts_with('(') && l.text.ends_with(')'))
+        })
+        .take(8)
+        .map(|l| l.time)
+        .collect()
+}
+
+/// Median gap between matching lines; large when the uploads disagree.
+fn timing_distance(a: &[f64], b: &[f64]) -> f64 {
+    let d: Vec<f64> = a.iter().zip(b).map(|(x, y)| (x - y).abs()).collect();
+    median(d).unwrap_or(10.0)
+}
+
+fn median(mut v: Vec<f64>) -> Option<f64> {
+    if v.is_empty() {
+        return None;
     }
-    if let (Some(a), Some(b)) = (&track.album, &r.album_name)
-        && normalize(a) == normalize(b)
-    {
-        s -= 1.0;
-    }
-    s
+    v.sort_by(f64::total_cmp);
+    Some(v[v.len() / 2])
 }
 
 #[async_trait]
@@ -140,6 +260,26 @@ mod tests {
     }
 
     #[test]
+    fn titles_lose_decorations() {
+        assert_eq!(
+            clean_title("Hote Tak (From \"Metro... In Dino\")"),
+            "Hote Tak"
+        );
+        assert_eq!(clean_title("Song - Remastered 2011"), "Song");
+        assert_eq!(clean_title("(Intro)"), "(Intro)");
+    }
+
+    #[test]
+    fn artist_credits_overlap() {
+        assert!(artists_overlap(
+            "Shafqat Amanat Ali & Clinton Cerejo",
+            "Shafqat Amanat Ali Khan; Clinton Cerejo"
+        ));
+        assert!(artists_overlap("Papon", "Pritam, Papon, Ghalib"));
+        assert!(!artists_overlap("Shreya Ghoshal", "Rekha Bhardwaj"));
+    }
+
+    #[test]
     fn prefers_synced_then_closest_duration() {
         let t = Track {
             title: "Heat Waves".into(),
@@ -158,5 +298,42 @@ mod tests {
             rec("Other Song", "Glass Animals", 238.0, true),
         ];
         assert_eq!(best(&t, &rs).unwrap().duration, Some(239.0));
+    }
+
+    fn timed(dur: f64, first: f64) -> Record {
+        let lrc = (0..6)
+            .map(|i| format!("[00:{:05.2}]line {i}", first + i as f64 * 5.0))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Record {
+            synced_lyrics: Some(lrc),
+            ..rec("Hote Tak", "Papon", dur, true)
+        }
+    }
+
+    #[test]
+    fn odd_duration_and_outlier_timing_lose_without_a_track_duration() {
+        // Mirrors LRCLIB's "Hote Tak": most uploads 233 s starting at 17.29,
+        // one 1064 s upload and one 233 s upload starting ~1.2 s early.
+        let t = Track {
+            title: "Hote Tak".into(),
+            artist: "Papon".into(),
+            album: None,
+            duration_secs: None,
+            isrc: None,
+            cover_url: None,
+            provider: "t".into(),
+            provider_track_id: None,
+        };
+        let rs = vec![
+            timed(1064.0, 16.12),
+            timed(233.0, 16.12),
+            timed(233.0, 17.29),
+            timed(232.0, 17.29),
+            timed(233.0, 17.29),
+        ];
+        let b = best(&t, &rs).unwrap();
+        assert!(b.duration.unwrap() < 240.0);
+        assert!(b.synced_lyrics.unwrap().starts_with("[00:17.29]"));
     }
 }

@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-#[derive(Default)]
 pub struct Settings {
+    /// Format version, for migrating values that were saved as old defaults.
+    /// A file without it is from 0.1.0, hence the field-level default of 0.
+    #[serde(default)]
+    pub version: u32,
     pub audio: AudioSettings,
     pub recognition: RecognitionSettings,
     pub lyrics: LyricsSettings,
@@ -77,6 +80,8 @@ pub struct SyncSettings {
     pub lead_ms: i64,
     /// Time from capture to your ears. Loopback hears audio before the speakers do.
     pub output_latency_ms: i64,
+    /// The same, used instead when the output device is Bluetooth.
+    pub bluetooth_latency_ms: i64,
     /// Your manual correction, changed with [ and ].
     pub nudge_ms: i64,
     /// How often to re-check position while synced.
@@ -141,8 +146,24 @@ impl Default for SyncSettings {
         SyncSettings {
             lead_ms: 150,
             output_latency_ms: 30,
+            bluetooth_latency_ms: 200,
             nudge_ms: 0,
-            recheck_secs: 45,
+            recheck_secs: 20,
+        }
+    }
+}
+
+const CURRENT_VERSION: u32 = 2;
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            version: CURRENT_VERSION,
+            audio: AudioSettings::default(),
+            recognition: RecognitionSettings::default(),
+            lyrics: LyricsSettings::default(),
+            sync: SyncSettings::default(),
+            window: WindowSettings::default(),
         }
     }
 }
@@ -168,12 +189,28 @@ impl Settings {
     /// older and newer versions can share a file.
     pub fn load(path: &std::path::Path) -> Settings {
         match std::fs::read_to_string(path) {
-            Ok(s) => toml::from_str(&s).unwrap_or_else(|e| {
-                log::warn!("ignoring unreadable settings {}: {e}", path.display());
-                Settings::default()
-            }),
+            Ok(s) => match toml::from_str::<Settings>(&s) {
+                Ok(mut v) => {
+                    v.migrate();
+                    v
+                }
+                Err(e) => {
+                    log::warn!("ignoring unreadable settings {}: {e}", path.display());
+                    Settings::default()
+                }
+            },
             Err(_) => Settings::default(),
         }
+    }
+
+    /// Files written by older versions hold the old defaults verbatim; move
+    /// those to the new defaults, leaving values the user chose alone.
+    fn migrate(&mut self) {
+        if self.version < 2 && self.sync.recheck_secs == 45 {
+            // 0.1.0 re-checked every 45 s, too slow to notice a new song.
+            self.sync.recheck_secs = 20;
+        }
+        self.version = CURRENT_VERSION;
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -204,6 +241,17 @@ mod tests {
         let s: Settings = toml::from_str("[sync]\nnudge_ms = -100\n[future]\nx = 1").unwrap();
         assert_eq!(s.sync.nudge_ms, -100);
         assert_eq!(s.sync.lead_ms, 150);
+    }
+
+    #[test]
+    fn old_files_move_to_new_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        std::fs::write(&p, "[sync]\nrecheck_secs = 45\nnudge_ms = 100\n").unwrap();
+        let s = Settings::load(&p);
+        assert_eq!(s.sync.recheck_secs, 20);
+        assert_eq!(s.sync.nudge_ms, 100);
+        assert_eq!(s.sync.bluetooth_latency_ms, 200);
     }
 
     #[test]

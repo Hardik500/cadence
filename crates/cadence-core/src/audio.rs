@@ -69,6 +69,11 @@ pub trait AudioSource: Send + Sync {
     fn error(&self) -> Option<String> {
         None
     }
+    /// True when the captured output goes to Bluetooth, which adds ~200 ms
+    /// between what loopback hears and what you hear.
+    fn is_bluetooth(&self) -> bool {
+        false
+    }
 }
 
 /// A thread-safe ring buffer of 16 kHz samples. Capture backends push into it
@@ -76,6 +81,7 @@ pub trait AudioSource: Send + Sync {
 pub struct Ring {
     inner: Mutex<RingInner>,
     capacity: usize,
+    bluetooth: std::sync::atomic::AtomicBool,
 }
 
 struct RingInner {
@@ -94,7 +100,13 @@ impl Ring {
                 error: None,
             }),
             capacity,
+            bluetooth: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub fn set_bluetooth(&self, b: bool) {
+        self.bluetooth
+            .store(b, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Append samples whose last one was captured at `at`.
@@ -140,6 +152,10 @@ impl AudioSource for Ring {
 
     fn error(&self) -> Option<String> {
         self.inner.lock().unwrap().error.clone()
+    }
+
+    fn is_bluetooth(&self) -> bool {
+        self.bluetooth.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

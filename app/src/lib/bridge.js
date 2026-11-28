@@ -63,8 +63,9 @@ const preview = {
   start(cb) {
     const q = new URLSearchParams(location.search);
     this.mode = q.get("preview") || "synced";
+    this.forceCompact = q.get("compact") === "1";
     this.at = Number(q.get("at") || 20);
-    this.compact = this.mode === "compact";
+    this.compact = this.mode === "compact" || this.forceCompact;
     this.cb = cb;
     this.emit();
     return () => {};
@@ -72,8 +73,8 @@ const preview = {
   emit() {
     const m = this.mode;
     const synced = ["synced", "paused", "compact", "problem"].includes(m);
-    const track = synced || m === "plain"
-      ? { title: "The Quiet Hours", artist: "Paper Lanterns", album: "Night Bus", coverUrl: null }
+    const track = synced || m === "plain" || m === "nolyrics"
+      ? { title: "The Quiet Hours of a Very Long Evening", artist: "Paper Lanterns", album: "Night Bus", coverUrl: null }
       : null;
     const lyrics = synced
       ? { synced: LRC.map(([time, text]) => ({ time, text })), plain: null, instrumental: false, source: "preview" }
@@ -81,7 +82,7 @@ const preview = {
         ? { synced: [], plain: LRC.map((l) => l[1]).filter(Boolean).join("\n"), instrumental: false, source: "preview" }
         : null;
     this.cb({
-      phase: { synced: "synced", compact: "synced", problem: "synced", plain: "synced", paused: "paused", listening: "listening", identifying: "identifying", notfound: "notFound" }[m],
+      phase: { nolyrics: "synced", synced: "synced", compact: "synced", problem: "synced", plain: "synced", paused: "paused", listening: "listening", identifying: "identifying", notfound: "notFound" }[m],
       track,
       lyrics,
       lyricsLoading: false,

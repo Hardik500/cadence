@@ -45,10 +45,22 @@ What the window draws: `clock − output_latency + lead + nudge`. Loopback hears
 audio before the speakers, hence `output_latency` (0 for the microphone);
 `lead` lights a line ~150 ms early because reading lags hearing.
 
-Re-checks every 45 s fold small errors into a least-squares fit (offset and
+Re-checks every 20 s fold small errors into a least-squares fit (offset and
 rate, rate clamped to ±2%); errors over 2 s are treated as a seek. Silence for
-1.2 s pauses the clock at the moment silence began; sound resumes it and a
-confirming check runs ~6 s later. 30 s of silence forgets the song.
+1.2 s pauses the clock at the moment silence began; sound resumes it. 30 s of
+silence forgets the song.
+
+Song changes, fastest first: the OS now-playing title changes
+(`cadence-nowplaying`, Windows media controls) → drop the lyrics and identify
+from audio recorded after the change (~5 s); any gap of 0.35 s or more → a 4 s
+confirmation check once sound is back; two re-checks in a row that don't match
+→ identify afresh. It never falls back to the idle screen while sound plays.
+
+Lyrics choice: Shazam gives no length, so Cadence asks Apple's public lookup
+(by the Apple Music id Shazam links to). LRCLIB is searched by title, uploads
+are matched to the artist loosely, uploads more than 3 s off the length are
+dropped, and among the rest the one whose line timings agree most with the
+others wins. Bluetooth outputs (detected via cpal) get `bluetooth_latency_ms`.
 
 ## Going public later
 

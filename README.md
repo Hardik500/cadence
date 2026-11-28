@@ -9,7 +9,10 @@ sign-in to any music service.
   AudD is built in as a paid backup and is off unless you turn it on.
 - **Lyrics:** [LRCLIB](https://lrclib.net), free and open, cached on disk.
 - **Sync:** a local clock anchored to the position Shazam returns, re-checked
-  every 45 s, frozen on silence, with a manual nudge.
+  every 20 s, frozen on silence, with a manual nudge.
+- **Song changes:** on Windows Cadence also watches the media title your
+  player reports (Spotify, browsers…) and re-identifies the moment it changes.
+  Everywhere, a gap in the audio triggers a quick check.
 
 It's a personal app for a few friends and costs nothing to run. The build
 isn't code-signed, so each OS asks once before the first launch (see below).
@@ -53,20 +56,26 @@ endpoint = "https://api.audd.io/"
 
 [sync]
 lead_ms = 150                    # light each line slightly early
-output_latency_ms = 30           # raise to ~200 for Bluetooth speakers
+output_latency_ms = 30           # wired and built-in outputs
+bluetooth_latency_ms = 200       # used instead when the output is Bluetooth
 nudge_ms = 0                     # what [ and ] change
-recheck_secs = 45
+recheck_secs = 20
 ```
 
 Locations: Windows `%APPDATA%\Cadence\Cadence\config\settings.toml`, macOS
 `~/Library/Application Support/app.Cadence.Cadence/settings.toml`, Linux
 `~/.config/cadence/settings.toml`.
 
+A log of the last session is kept next to the cache: Windows
+`%LOCALAPPDATA%\Cadence\Cadence\cadence.log`, macOS
+`~/Library/Caches/app.Cadence.Cadence/cadence.log`, Linux `~/.cache/cadence/cadence.log`.
+
 ## Privacy
 
 Audio is fingerprinted on your computer. Only the fingerprint goes to Shazam
-(or a short clip to AudD, if you enabled it), and only the song's title and
-artist go to LRCLIB. Nothing else leaves the machine.
+(or a short clip to AudD, if you enabled it), only the song's title and
+artist go to LRCLIB, and the Apple Music track id goes to Apple's public
+lookup to get the song's length (it picks the right lyrics upload). Nothing else leaves the machine.
 
 ## Building
 
