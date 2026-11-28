@@ -453,6 +453,8 @@ async fn lyrics(artist: String, title: String, duration: Option<f64>) -> Result<
 
 /// Plays a decoded file into the engine in real time, as if captured.
 struct FilePlayback {
+    /// Pretend to be a microphone (quiet room audio).
+    mic: bool,
     samples: Mutex<Vec<f32>>,
     state: Mutex<Play>,
 }
@@ -500,6 +502,10 @@ impl AudioSource for FilePlayback {
             end: now,
         })
     }
+
+    fn is_microphone(&self) -> bool {
+        self.mic
+    }
 }
 
 #[allow(clippy::too_many_arguments)] // a diagnostic tool mirroring its CLI flags
@@ -513,18 +519,43 @@ async fn sync_test(
     next: Option<(PathBuf, f64)>,
     speed: f64,
 ) -> Result<(), String> {
+    // Harness switches (env, to keep the flag list short):
+    //   CADENCE_SEEK_GAP=0.4   silence after a seek, as players do
+    //   CADENCE_PLAYER=1       also feed player info like Windows media controls
+    //   CADENCE_MIC_GAIN=0.02  play quietly and present as a microphone
+    let env_f = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f64>().ok());
+    let seek_gap = env_f("CADENCE_SEEK_GAP").unwrap_or(0.0);
+    let player = std::env::var("CADENCE_PLAYER").is_ok();
+    //   CADENCE_PLAYER_SHIFT=20  the player's timeline runs 20 s ahead (a video intro)
+    let player_shift = env_f("CADENCE_PLAYER_SHIFT").unwrap_or(0.0);
+    let mic_gain = env_f("CADENCE_MIC_GAIN");
+    let title_of = |f: &PathBuf| {
+        let stem = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        stem.split_once(" - ")
+            .map(|(_, t)| t.to_string())
+            .unwrap_or(stem)
+    };
+    let mut title = title_of(&file);
     let mut samples = decode::decode_16k_mono(&file)?;
+    if let Some(g) = mic_gain {
+        samples.iter_mut().for_each(|x| *x *= g as f32);
+    }
     if speed != 1.0 {
         samples = cadence_core::resample::to_16k_mono(&samples, (16_000.0 * speed) as u32, 1);
     }
     // `start` and the truth are in the original recording's time.
     let start = start / speed;
     let next = match next {
-        Some((f, at)) => Some((decode::decode_16k_mono(&f)?, at)),
+        Some((f, at)) => Some((decode::decode_16k_mono(&f)?, at, title_of(&f))),
         None => None,
     };
+    let mut resume_hint_at: Option<f64> = None;
     let mut did_next = false;
     let play = Arc::new(FilePlayback {
+        mic: mic_gain.is_some(),
         samples: Mutex::new(samples),
         state: Mutex::new(Play {
             pos: start,
@@ -551,6 +582,18 @@ async fn sync_test(
     let (cmd_tx, cmd_rx) = mpsc::channel(4);
     let (tx, mut rx) = watch::channel(initial());
     let h = tokio::spawn(engine.run(cmd_rx, tx));
+    let hint = |title: &str, pos: f64, playing: bool| {
+        Command::NowPlaying(Some(cadence_core::engine::MediaHint {
+            duration: None,
+            position: Some(pos + player_shift),
+            playing: Some(playing),
+            at: Instant::now(),
+            ..cadence_core::engine::MediaHint::titled(title, "Glass Animals")
+        }))
+    };
+    if player {
+        let _ = cmd_tx.send(hint(&title, start, true)).await;
+    }
     let t0 = Instant::now();
     let mut errors: Vec<f64> = Vec::new();
     let mut synced_at = None;
@@ -567,35 +610,46 @@ async fn sync_test(
             );
             let _ = at;
             play.seek(to);
+            if seek_gap > 0.0 {
+                play.pause(seek_gap);
+            }
+            if player {
+                let _ = cmd_tx.send(hint(&title, to, true)).await;
+            }
             did_seek = true;
         }
-        if let Some((n, at)) = next
+        if let Some((n, _, next_title)) = next
             .as_ref()
             .filter(|_| !did_next)
-            .filter(|(_, at)| el >= *at)
-        {
-            println!("{el:6.1}s  >> next track (after a 0.6 s gap)");
-            let _ = at;
-            *play.samples.lock().unwrap() = n.clone();
-            play.seek(0.0);
-            play.pause(0.6);
-            did_next = true;
-        }
-        if let Some((n, _)) = next
-            .as_ref()
-            .filter(|_| !did_next)
-            .filter(|(_, at)| el >= *at)
+            .filter(|(_, at, _)| el >= *at)
         {
             println!("{el:6.1}s  >> next track (after a 0.6 s gap)");
             *play.samples.lock().unwrap() = n.clone();
             play.seek(0.0);
             play.pause(0.6);
+            if player {
+                title = next_title.clone();
+                let _ = cmd_tx.send(hint(&title, 0.0, true)).await;
+            }
             did_next = true;
         }
         if let Some((_, len)) = pause.filter(|_| !did_pause).filter(|(at, _)| el >= *at) {
             println!("{el:6.1}s  >> pausing playback for {len} s");
             play.pause(len);
+            if player {
+                let _ = cmd_tx
+                    .send(hint(&title, play.position(Instant::now()), false))
+                    .await;
+                resume_hint_at = Some(el + len);
+            }
             did_pause = true;
+        }
+        if let Some(r) = resume_hint_at.filter(|r| el >= *r) {
+            let _ = r;
+            let _ = cmd_tx
+                .send(hint(&title, play.position(Instant::now()), true))
+                .await;
+            resume_hint_at = None;
         }
         let s: Snapshot = rx.borrow().clone();
         if last_phase != Some(s.phase) {

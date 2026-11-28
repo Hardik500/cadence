@@ -72,6 +72,20 @@ medleys share audio with the album cut, and Shazam sometimes names the medley),
 never when Shazam lists the current song among its matches, and only after a
 second agreeing check when the player's title names neither song.
 
+**Which recording.** Shazam usually lists every recording a clip matches,
+each with its own position: the same audio is often an album cut, a shorter
+single edit and a compilation (one test song's edit runs 65 s behind the
+album cut). The engine remembers which recording it is following and always
+reads that one's position, so a re-check after a seek can't hop timelines.
+
+**Video timelines.** A player's position is the file's position: a music video
+with an intro runs ahead of the song. The first audio check learns that
+difference, and later player seeks and pauses are mapped through it.
+
+**Gaps.** Silence is measured when it ends, so the quarter-second gap of a seek
+or track change triggers a 3 s confirmation check even though the engine only
+looks every 100 ms.
+
 **Other versions.** Shazam often matches a slowed, sped-up or lofi version to
 the original recording and reports the speed difference (`timeskew`; a clip
 played at 0.96× gives −0.039). The clock then runs at that speed so the

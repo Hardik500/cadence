@@ -14,6 +14,7 @@ mod user_agent;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use cadence_core::types::Alternative;
 use cadence_core::{AudioClip, ProviderError, Recognition, Recognizer, SAMPLE_RATE, Track};
 use serde_json::{Value, json};
 
@@ -216,7 +217,14 @@ pub fn parse_response(v: &Value, sent_secs: f64) -> Option<Recognition> {
             .and_then(Value::as_array)
             .map(|ms| {
                 ms.iter()
-                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+                    .filter_map(|m| {
+                        let skew = m.get("timeskew").and_then(Value::as_f64).unwrap_or(0.0);
+                        let r = if skew.abs() > 0.008 { 1.0 + skew } else { 1.0 };
+                        Some(Alternative {
+                            id: m.get("id")?.as_str()?.to_string(),
+                            offset_secs: m.get("offset")?.as_f64()? + sent_secs * r,
+                        })
+                    })
                     .collect()
             })
             .unwrap_or_default(),
@@ -253,6 +261,19 @@ mod tests {
         let r = parse_response(&v, 6.0).unwrap();
         assert!((r.rate - 0.96).abs() < 1e-9);
         assert!((r.offset_secs - (60.0 + 6.0 * 0.96)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn every_matched_recording_keeps_its_own_position() {
+        // A clip 122 s into an album cut also matches a single edit at 56.9 s.
+        let v = json!({
+            "matches": [{"id": "edit", "offset": 56.89}, {"id": "album", "offset": 122.0}],
+            "track": {"key": "edit", "title": "Song", "subtitle": "Artist"}
+        });
+        let r = parse_response(&v, 5.0).unwrap();
+        let album = r.alternatives.iter().find(|a| a.id == "album").unwrap();
+        assert!((album.offset_secs - 127.0).abs() < 1e-9);
+        assert!((r.offset_secs - 61.89).abs() < 1e-9);
     }
 
     #[test]

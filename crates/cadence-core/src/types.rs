@@ -50,6 +50,14 @@ pub fn normalize(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Alternative {
+    pub id: String,
+    /// Position in that recording at the end of the clip.
+    pub offset_secs: f64,
+}
+
 /// One successful recognition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,11 +66,12 @@ pub struct Recognition {
     /// Position in the song, in seconds, at the moment the last sample of the
     /// submitted clip was captured. Every recognizer normalises to this.
     pub offset_secs: f64,
-    /// Other catalogue ids the recognizer also matched (e.g. the album cut
-    /// behind a medley). Used to avoid switching between recordings that
-    /// share the same audio.
+    /// Every recording the recognizer matched, with the position in *that*
+    /// recording. The same audio often exists as an album cut, a single edit
+    /// and a medley, each with its own timeline (an edit can be 65 s shorter);
+    /// the engine stays on the recording it started with.
     #[serde(default)]
-    pub alternatives: Vec<String>,
+    pub alternatives: Vec<Alternative>,
     /// How fast the heard audio runs relative to the catalogue recording
     /// (1.0 = same speed; 0.96 = a 4% slowed version). Lyrics follow it.
     #[serde(default = "one")]

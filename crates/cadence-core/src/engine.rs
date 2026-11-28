@@ -75,9 +75,9 @@ impl Default for EngineConfig {
             retry_delays: vec![3.0, 6.0],
             not_found_cooldown: 30.0,
             recheck_every: 10.0,
-            recheck_clip: 5.0,
-            quick_clip: 4.0,
-            gap_min: 0.35,
+            recheck_clip: 4.0,
+            quick_clip: 3.0,
+            gap_min: 0.15,
             min_check_spacing: 3.0,
             silence_rms: 0.002,
             pause_after: 1.2,
@@ -210,6 +210,12 @@ struct Current {
     lyrics_loading: bool,
     /// Identity the in-flight or last lyrics fetch was for.
     lyrics_id: String,
+    /// The recognizer's id for the exact recording being followed (an album
+    /// cut, a single edit…), when known.
+    recording: Option<String>,
+    /// Song position minus the player's position, learned from audio checks.
+    /// Zero for a plain track; e.g. −20 s for a music video with an intro.
+    player_offset: f64,
     misses: u32,
 }
 
@@ -470,10 +476,11 @@ impl Engine {
             && h.playing != Some(false)
             && c.clock.base_rate() == 1.0
         {
-            let err = p - c.clock.position(t);
+            let song = p + c.player_offset;
+            let err = song - c.clock.position(t);
             if err.abs() > 1.0 {
                 log::info!("player jumped {err:+.1} s; following it");
-                c.clock = SyncClock::new(p, t);
+                c.clock = SyncClock::new(song, t);
                 self.confirm = true;
             }
         }
@@ -584,6 +591,16 @@ impl Engine {
                 if self.phase == Phase::Listening {
                     self.phase = Phase::Identifying;
                 }
+            }
+            // A gap that just ended (a track change or a seek, typically a
+            // fraction of a second): confirm the position once there's fresh
+            // sound. Measured when it ends, so short gaps aren't missed
+            // between ticks.
+            if let Some(s) = self.silent_since
+                && (now - s).as_secs_f64() >= gap_min
+                && self.phase == Phase::Synced
+            {
+                self.confirm = true;
             }
             self.sound_since.get_or_insert(now);
             self.silent_since = None;
@@ -710,6 +727,8 @@ impl Engine {
             lyrics: None,
             lyrics_loading: true,
             lyrics_id: id.clone(),
+            recording: rec.alternatives.first().map(|a| a.id.clone()),
+            player_offset: 0.0,
             misses: 0,
         });
         self.content_rev += 1;
@@ -751,12 +770,18 @@ impl Engine {
             Ok(Some(rec)) => {
                 self.problem = None;
                 self.attempts = 0;
+                // Stay on the recording we started with: its position, not the
+                // top match's, is what our lyrics and clock follow.
+                let pinned = self.current.as_ref().and_then(|c| {
+                    let id = c.recording.as_ref()?;
+                    rec.alternatives
+                        .iter()
+                        .find(|a| &a.id == id)
+                        .map(|a| a.offset_secs)
+                });
                 let same = self.current.as_ref().is_some_and(|c| {
-                    c.track.same_song(&rec.track)
-                        || c.track
-                            .provider_track_id
-                            .as_ref()
-                            .is_some_and(|id| rec.alternatives.contains(id))
+                    pinned.is_some()
+                        || c.track.same_song(&rec.track)
                         || (c.track.provider == "player"
                             && hint_matches(
                                 &MediaHint::titled(&c.track.title, &c.track.artist),
@@ -814,6 +839,7 @@ impl Engine {
                     }
                 }
                 if same {
+                    let mut pinned_offset = pinned;
                     self.pending = None;
                     let c = self.current.as_mut().unwrap();
                     c.misses = 0;
@@ -822,7 +848,22 @@ impl Engine {
                         // (cover art, ISRC), keeping the player's length if it has none.
                         let mut better = rec.track.clone();
                         better.duration_secs = better.duration_secs.or(c.track.duration_secs);
-                        let refetch = c.lyrics.is_none() && !c.lyrics_loading;
+                        // Of the recordings that match, the player is playing the
+                        // one whose position agrees with the player's clock.
+                        let here = c.clock.position(t);
+                        if let Some(a) = rec.alternatives.iter().min_by(|a, b| {
+                            (a.offset_secs - here)
+                                .abs()
+                                .total_cmp(&(b.offset_secs - here).abs())
+                        }) {
+                            c.recording = Some(a.id.clone());
+                            pinned_offset = Some(a.offset_secs);
+                        }
+                        // The player's length can be a video's, which can make the
+                        // right lyrics look like another version's: look again
+                        // with the recognizer's details if they came back untimed.
+                        let refetch =
+                            !c.lyrics_loading && c.lyrics.as_ref().is_none_or(|l| !l.is_synced());
                         c.track = better.clone();
                         self.content_rev += 1;
                         log::info!("audio confirms {} – {}", better.artist, better.title);
@@ -844,7 +885,21 @@ impl Engine {
                         log::info!("speed now {:.1}% of the original", rec.rate * 100.0);
                         c.clock.set_base_rate(rec.rate, t);
                     }
-                    match c.clock.observe(rec.offset_secs, t) {
+                    let heard = pinned_offset.unwrap_or(rec.offset_secs);
+                    // Learn how the player's timeline maps to the song's (a video
+                    // with an intro is offset), so following the player later
+                    // lands on the song's position, not the video's.
+                    if let Some(h) = self.media.as_ref().filter(|h| hint_matches(h, &c.track))
+                        && let Some(p) = h.position_at(o.clip_end)
+                        && c.clock.base_rate() == 1.0
+                    {
+                        let off = heard - p;
+                        if (off - c.player_offset).abs() > 0.5 {
+                            log::info!("the player's timeline is {off:+.1} s from the song's");
+                        }
+                        c.player_offset = if off.abs() > 0.5 { off } else { 0.0 };
+                    }
+                    match c.clock.observe(heard, t) {
                         Correction::Fold { error } => {
                             log::debug!("recheck error {:+.0} ms", error * 1000.0)
                         }
@@ -1404,6 +1459,48 @@ mod tests {
         let s = r.rx.borrow().clone();
         assert_eq!(s.phase, Phase::Synced);
         assert_eq!(title(&s).as_deref(), Some("Stay"));
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_video_timeline_is_mapped_to_the_song_after_one_audio_check() {
+        // The recognizer says the song is at 50 s + elapsed; the player (a video
+        // with a 20 s intro) says 70 s + elapsed.
+        let mut c = cfg();
+        c.quick_clip = 0.2;
+        let mut r = rig(Some("Song"), c);
+        let at = (Instant::now() - r.start).as_secs_f64();
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint(
+                "Song",
+                70.0 + at,
+                true,
+            ))))
+            .await
+            .unwrap();
+        wait_until(&mut r.rx, "confirmed", |s| {
+            s.track.as_ref().is_some_and(|t| t.provider == "fake")
+        })
+        .await;
+        // The user seeks the video to 120 s, i.e. 100 s into the song. (The
+        // fake recognizer can't follow seeks, so silence it.)
+        *r.rec.song.lock().unwrap() = None;
+        let at = (Instant::now() - r.start).as_secs_f64();
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 120.0, true))))
+            .await
+            .unwrap();
+        let s = wait_until(&mut r.rx, "followed the seek", |s| {
+            s.position.is_some_and(|p| p > 90.0)
+        })
+        .await;
+        let expected = 100.0 + (s.at.unwrap() - r.start).as_secs_f64() - at;
+        assert!(
+            (s.position.unwrap() - expected).abs() < 0.3,
+            "{:?} vs {expected}",
+            s.position
+        );
         r.cmd.send(Command::Shutdown).await.unwrap();
         r.h.await.unwrap();
     }
