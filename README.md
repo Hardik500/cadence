@@ -1,29 +1,48 @@
 # Cadence
 
-Cadence listens to what your computer is playing, recognises the song, and
-scrolls its lyrics in time, like the lyrics view in Apple Music but for
-anything: Spotify, YouTube in a browser, a game, a local file. It needs no
-sign-in to any music service.
+**Time-synced lyrics for whatever your computer is playing.**
 
-- **Recognition:** Shazam, through the free (unofficial) endpoint SongRec uses.
-  AudD is built in as a paid backup and is off unless you turn it on.
-- **Lyrics:** [LRCLIB](https://lrclib.net), free and open, cached on disk.
-- **Sync:** a local clock anchored to the position Shazam returns, re-checked
-  every 20 s, frozen on silence, with a manual nudge.
-- **Player first:** when your player reports what it's playing (Windows media
-  controls: Spotify, YouTube and YouTube Music in a browser, most players;
-  MPRIS on Linux), Cadence shows the lyrics as soon as the song starts, follows
-  pause, play and seeks instantly, and uses one short audio check to confirm.
-  Songs Shazam doesn't know still work this way. Without player info (and on
-  macOS, which no longer allows reading it) Cadence listens to the audio.
+Cadence hears the song, finds its lyrics and scrolls them in time, like the
+lyrics view in Apple Music, but for anything: Spotify, YouTube or YouTube
+Music in a browser, a local file, a game, or music in the room through your
+microphone. No sign-in to any music service.
 
-It's a personal app for a few friends and costs nothing to run. The build
-isn't code-signed, so each OS asks once before the first launch (see below).
+<p align="center">
+  <img src="docs/images/lyrics.png" width="360" alt="Cadence showing time-synced lyrics with the current line highlighted">
+  &nbsp;
+  <img src="docs/images/listening.png" width="360" alt="Cadence waiting for music">
+</p>
+<p align="center">
+  <img src="docs/images/compact.png" width="460" alt="Cadence in compact mode, showing the current and next line">
+</p>
+<p align="center"><sub>Song and lyrics in the screenshots are made up.</sub></p>
+
+## How it works
+
+- **Player first.** When your player reports what it's playing (Windows media
+  controls: Spotify, browsers, most players; MPRIS on Linux), Cadence shows
+  the lyrics as soon as the song starts and follows pause, play and seeks
+  instantly.
+- **Listening.** Otherwise, and to confirm, it fingerprints a few seconds of
+  audio on your computer and asks Shazam which song it is and where in the
+  song you are (accurate to a few milliseconds). Slowed and sped-up versions
+  are followed at their own speed.
+- **Lyrics** come from [LRCLIB](https://lrclib.net), a free, open, community
+  database of time-stamped lyrics. When several uploads disagree, Cadence uses
+  the timing most of them agree on; lyrics timed for a different version
+  (unplugged, live, remix) are shown untimed rather than wrong.
+- A local clock keeps the highlighted line on the beat, compensates for
+  Bluetooth delay, and quietly re-checks itself.
+
+Windows is the most tested platform. macOS and Linux builds are produced by
+CI on every release but have had less real-world use.
 
 ## Install
 
-Download the installer for your OS from the Releases page (or the latest
-**Installers** workflow run under Actions).
+Download the installer for your OS from the
+[latest release](https://github.com/Hardik500/cadence/releases/latest).
+The builds are not code-signed (that costs money every year), so each OS
+warns you once:
 
 | OS | File | First launch |
 | --- | --- | --- |
@@ -80,14 +99,32 @@ Audio is fingerprinted on your computer. Only the fingerprint goes to Shazam
 artist go to LRCLIB, and the Apple Music track id goes to Apple's public
 lookup to get the song's length (it picks the right lyrics upload). Nothing else leaves the machine.
 
+## Disclaimer
+
+Cadence is an independent hobby project, not affiliated with or endorsed by
+Shazam, Apple, LRCLIB, AudD or any music service.
+
+- **Recognition** uses Shazam's public-facing but undocumented endpoint, the
+  same way [SongRec](https://github.com/marin-m/SongRec) does. It is not an
+  official API: it can be rate-limited, changed or blocked at any time, and
+  you use it at your own discretion. An optional AudD backup (your own paid
+  key) can be enabled in the settings file.
+- **Lyrics** come from LRCLIB's community uploads. Lyrics are the copyright of
+  their authors and publishers; Cadence fetches and displays them for personal
+  use and does not host or redistribute them.
+- Provided as is, without warranty (see the license).
+
 ## Building
 
-See [docs/DEVELOPING.md](docs/DEVELOPING.md). The architecture, and how a
-public release would swap in licensed providers, is in
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+See [docs/DEVELOPING.md](docs/DEVELOPING.md) and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Recognizers and lyrics sources
+sit behind small traits, so a licensed provider can replace the free ones.
+
+Bug reports and pull requests are welcome. If a song shows the wrong lyrics
+or timing, include the song, the player, and `cadence.log` (see above).
 
 ## License
 
-GPL-3.0-or-later. The Shazam fingerprinting in `crates/cadence-shazam` is
-adapted from [SongRec](https://github.com/marin-m/SongRec) (GPL-3.0). If you
-share builds, share the source with them.
+[GPL-3.0-or-later](LICENSE). The Shazam fingerprinting in
+`crates/cadence-shazam` is adapted from
+[SongRec](https://github.com/marin-m/SongRec) by Marin M. (GPL-3.0).

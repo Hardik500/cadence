@@ -156,7 +156,7 @@
       {/if}
     </button>
   </footer>
-  {#if isPreview}<div class="previewtag">Preview</div>{/if}
+  {#if isPreview && !new URLSearchParams(location.search).has("shot")}<div class="previewtag">Preview</div>{/if}
 </main>
 
 <style>

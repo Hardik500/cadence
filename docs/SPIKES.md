@@ -6,7 +6,7 @@ were good enough before building UI. They are.
 ## 1. Recognition offset accuracy
 
 `cadence-cli offset-test` cut 8 s clips at 0:15, 0:50, 1:35 and 2:20 from nine
-FLAC tracks (Glass Animals, *I Love You So F***ing Much*) and compared
+FLAC tracks from one album and compared
 Shazam's position with the true one.
 
 | | Result |
@@ -45,11 +45,11 @@ that needs ears on real hardware; see the Windows test guide.
 
 ## 3. System audio capture on Windows
 
-The Windows build of `cadence-cli` ran on the maintainer's PC (Windows 11,
-default output "Headphones (Bedroom speaker)", Bluetooth):
+The Windows build of `cadence-cli` ran on a Windows 11 PC whose default output
+is a Bluetooth speaker:
 
 - `capture` recorded 6 s of loopback audio at 16 kHz mono (rms 0.33).
-- That recording was recognised by Shazam (sombr, "undressed", at 1:09).
+- That recording was recognised by Shazam, with the song and position correct.
 - With nothing playing, WASAPI loopback delivers no packets at all, which the
   engine reads as silence.
 - cpal reports buffer glitches as stream errors; they're logged, not shown.

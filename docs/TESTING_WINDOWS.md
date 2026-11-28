@@ -5,13 +5,9 @@ happens on the Windows side.
 
 ## Get a build
 
-**Quickest (already on your PC):** `%TEMP%\cadence-spike\cadence.exe` is a
-current build. Double-click it (keep `WebView2Loader.dll` next to it). It's
-portable, nothing is installed.
-
-**Proper installer:** GitHub → Actions → **Installers** → *Run workflow* on
-`main`. After about 20 minutes, download the `cadence-Windows` artifact and run
-`Cadence_0.1.0_x64-setup.exe`. SmartScreen will say "Windows protected your
+Download `Cadence_x.y.z_x64-setup.exe` from the
+[latest release](https://github.com/Hardik500/cadence/releases/latest), or run
+the **Installers** workflow by hand and take the `cadence-Windows` artifact. SmartScreen will say "Windows protected your
 PC" because the build isn't signed: **More info → Run anyway**. The same
 artifact has `cadence-cli.exe` for diagnostics.
 
@@ -42,4 +38,4 @@ artifact has `cadence-cli.exe` for diagnostics.
   Shazam. *Try again* retries now.
 - **No lyrics:** LRCLIB has no entry for that song; it's community-run.
 
-Tell me the song, what happened, and your nudge value, and I'll tune defaults.
+Open an issue with the song, what happened, your nudge value and `cadence.log`.
