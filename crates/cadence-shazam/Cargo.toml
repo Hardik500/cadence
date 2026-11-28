@@ -1,0 +1,22 @@
+[package]
+name = "cadence-shazam"
+description = "Shazam recognizer for Cadence. Fingerprinting adapted from SongRec (GPL-3.0-or-later)."
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+cadence-core.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+log.workspace = true
+realfft = "3.5"
+rustfft = "6.4"
+byteorder = "1.5"
+crc32fast = "1.4"
+base64 = "0.23"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio.workspace = true

@@ -1,0 +1,120 @@
+//! On-disk lyrics cache, so a song you've heard before costs no requests.
+//! One JSON file per song; misses are cached too, for a few days.
+
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::lrc::Lyrics;
+use crate::types::Track;
+
+const MISS_TTL: Duration = Duration::from_secs(3 * 24 * 3600);
+
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    saved_at: u64,
+    lyrics: Option<Lyrics>,
+}
+
+pub struct LyricsCache {
+    dir: PathBuf,
+}
+
+pub enum Cached {
+    Hit(Lyrics),
+    KnownMiss,
+    Unknown,
+}
+
+impl LyricsCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        LyricsCache { dir: dir.into() }
+    }
+
+    fn path(&self, track: &Track) -> PathBuf {
+        let mut h = Sha256::new();
+        h.update(track.identity().as_bytes());
+        // Different cuts of a song have different timings.
+        if let Some(d) = track.duration_secs {
+            h.update(format!("|{}", (d / 5.0).round() as i64).as_bytes());
+        }
+        let hex: String = h
+            .finalize()
+            .iter()
+            .take(16)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.dir.join(format!("{hex}.json"))
+    }
+
+    pub fn get(&self, track: &Track) -> Cached {
+        let Ok(bytes) = std::fs::read(self.path(track)) else {
+            return Cached::Unknown;
+        };
+        let Ok(e) = serde_json::from_slice::<Entry>(&bytes) else {
+            return Cached::Unknown;
+        };
+        match e.lyrics {
+            Some(l) => Cached::Hit(l),
+            None if now().saturating_sub(e.saved_at) < MISS_TTL.as_secs() => Cached::KnownMiss,
+            None => Cached::Unknown,
+        }
+    }
+
+    pub fn put(&self, track: &Track, lyrics: Option<&Lyrics>) {
+        let e = Entry {
+            saved_at: now(),
+            lyrics: lyrics.cloned(),
+        };
+        if std::fs::create_dir_all(&self.dir).is_ok() {
+            let path = self.path(track);
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, serde_json::to_vec(&e).unwrap_or_default()).is_ok() {
+                let _ = std::fs::rename(tmp, path);
+            }
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(d: f64) -> Track {
+        Track {
+            title: "Song (Remastered)".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration_secs: Some(d),
+            isrc: None,
+            cover_url: None,
+            provider: "x".into(),
+            provider_track_id: None,
+        }
+    }
+
+    #[test]
+    fn round_trips_hits_and_misses() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = LyricsCache::new(dir.path());
+        assert!(matches!(c.get(&track(200.0)), Cached::Unknown));
+        let l = Lyrics {
+            plain: Some("x".into()),
+            source: "t".into(),
+            ..Default::default()
+        };
+        c.put(&track(200.0), Some(&l));
+        assert!(matches!(c.get(&track(201.0)), Cached::Hit(ref h) if h == &l));
+        c.put(&track(300.0), None);
+        assert!(matches!(c.get(&track(300.0)), Cached::KnownMiss));
+    }
+}
