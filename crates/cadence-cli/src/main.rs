@@ -58,6 +58,10 @@ enum Cmd {
         /// Scale the audio first, e.g. 0.01 to mimic a quiet microphone.
         #[arg(long, default_value_t = 1.0)]
         gain: f32,
+        /// Play the slice at this speed (0.9 = 10% slower and lower, like a
+        /// "slowed" remix).
+        #[arg(long, default_value_t = 1.0)]
+        speed: f64,
     },
     /// Measure recognition offset accuracy: cut clips at known points and compare.
     OffsetTest {
@@ -104,6 +108,9 @@ enum Cmd {
         next: Option<PathBuf>,
         #[arg(long, default_value_t = 30.0)]
         next_at: f64,
+        /// Play at this speed, like a slowed or sped-up remix.
+        #[arg(long, default_value_t = 1.0)]
+        speed: f64,
     },
     /// Listen live and print each lyric line as it is sung.
     Listen {
@@ -141,7 +148,8 @@ async fn main() {
             provider,
             raw,
             gain,
-        } => recognize_file(file, start, len, &provider, raw, gain).await,
+            speed,
+        } => recognize_file(file, start, len, &provider, raw, gain, speed).await,
         Cmd::OffsetTest {
             files,
             points,
@@ -164,6 +172,7 @@ async fn main() {
             recheck,
             next,
             next_at,
+            speed,
         } => {
             sync_test(
                 file,
@@ -173,6 +182,7 @@ async fn main() {
                 pause_at.map(|p| (p, pause_for)),
                 recheck,
                 next.map(|n| (n, next_at)),
+                speed,
             )
             .await
         }
@@ -280,9 +290,15 @@ async fn recognize_file(
     provider: &str,
     raw: bool,
     gain: f32,
+    speed: f64,
 ) -> Result<(), String> {
     let all = decode::decode_16k_mono(&file)?;
-    let mut clip = cut(&all, start, len)?;
+    let mut clip = cut(&all, start, len * speed)?;
+    if speed != 1.0 {
+        // Pretend the 16 kHz audio was recorded at 16 kHz × speed and resample.
+        clip.samples =
+            cadence_core::resample::to_16k_mono(&clip.samples, (16_000.0 * speed) as u32, 1);
+    }
     if gain != 1.0 {
         clip.samples.iter_mut().for_each(|s| *s *= gain);
         if std::env::var("CADENCE_NORMALIZE").is_ok() {
@@ -486,6 +502,7 @@ impl AudioSource for FilePlayback {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // a diagnostic tool mirroring its CLI flags
 async fn sync_test(
     file: PathBuf,
     start: f64,
@@ -494,8 +511,14 @@ async fn sync_test(
     pause: Option<(f64, f64)>,
     recheck: f64,
     next: Option<(PathBuf, f64)>,
+    speed: f64,
 ) -> Result<(), String> {
-    let samples = decode::decode_16k_mono(&file)?;
+    let mut samples = decode::decode_16k_mono(&file)?;
+    if speed != 1.0 {
+        samples = cadence_core::resample::to_16k_mono(&samples, (16_000.0 * speed) as u32, 1);
+    }
+    // `start` and the truth are in the original recording's time.
+    let start = start / speed;
     let next = match next {
         Some((f, at)) => Some((decode::decode_16k_mono(&f)?, at)),
         None => None,
@@ -594,7 +617,7 @@ async fn sync_test(
         {
             // Snapshot position was computed when it was sent; compare at the same instant.
             let at = s.at.unwrap_or_else(Instant::now);
-            let truth = play.position(at);
+            let truth = play.position(at) * speed;
             errors.push(p - truth);
             if std::env::var("CADENCE_TRACE").is_ok() {
                 println!(

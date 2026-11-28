@@ -121,6 +121,7 @@ pub fn parse_response(v: &Value, clip_secs: f64) -> Result<Option<Recognition>, 
         },
         offset_secs: tc + clip_secs,
         alternatives: vec![],
+        rate: 1.0,
     }))
 }
 

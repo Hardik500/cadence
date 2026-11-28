@@ -136,6 +136,7 @@ mod tests {
             },
             offset_secs: 1.0,
             alternatives: vec![],
+            rate: 1.0,
         }
     }
 

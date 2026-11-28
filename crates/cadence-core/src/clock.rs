@@ -28,6 +28,9 @@ pub struct SyncClock {
     /// clock is wrong, not the measurement.
     pub jump_threshold: f64,
     pub max_rate_error: f64,
+    /// Expected speed relative to the catalogue recording: 1.0 normally,
+    /// e.g. 0.95 for a slowed remix the recognizer still matched.
+    base_rate: f64,
 }
 
 impl SyncClock {
@@ -41,7 +44,23 @@ impl SyncClock {
             seek_threshold: 2.0,
             jump_threshold: 0.25,
             max_rate_error: 0.02,
+            base_rate: 1.0,
         }
+    }
+
+    /// Set the playback speed relative to the recording the lyrics were timed
+    /// against, re-anchoring so the position doesn't jump.
+    pub fn set_base_rate(&mut self, rate: f64, t: f64) {
+        let rate = rate.clamp(0.75, 1.25);
+        self.anchor_pos = self.position(t);
+        self.anchor_t = t;
+        self.base_rate = rate;
+        self.rate = rate;
+        self.obs = vec![(t, self.anchor_pos)];
+    }
+
+    pub fn base_rate(&self) -> f64 {
+        self.base_rate
     }
 
     pub fn position(&self, t: f64) -> f64 {
@@ -87,6 +106,8 @@ impl SyncClock {
                 seek_threshold: self.seek_threshold,
                 jump_threshold: self.jump_threshold,
                 max_rate_error: self.max_rate_error,
+                base_rate: self.base_rate,
+                rate: self.base_rate,
                 ..SyncClock::new(pos, t)
             };
             return Correction::Seek { error };
@@ -104,7 +125,10 @@ impl SyncClock {
         let span = self.obs.last().unwrap().0 - self.obs[0].0;
         if self.obs.len() >= 3 && span >= 20.0 {
             let (a, b) = fit(&self.obs);
-            self.rate = b.clamp(1.0 - self.max_rate_error, 1.0 + self.max_rate_error);
+            self.rate = b.clamp(
+                self.base_rate * (1.0 - self.max_rate_error),
+                self.base_rate * (1.0 + self.max_rate_error),
+            );
             // Re-anchor on the fitted line at the newest point.
             self.anchor_pos = a + b * t;
             self.anchor_t = t;
@@ -156,6 +180,18 @@ mod tests {
         let mut c = SyncClock::new(10.0, 0.0);
         assert!(matches!(c.observe(120.0, 10.0), Correction::Seek { .. }));
         assert!((c.position(11.0) - 121.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_slowed_version_runs_at_its_own_speed_through_seeks() {
+        let mut c = SyncClock::new(60.0, 0.0);
+        c.set_base_rate(0.96, 0.0);
+        assert!((c.position(10.0) - 69.6).abs() < 1e-9);
+        c.observe(150.0, 20.0);
+        assert!(
+            (c.position(30.0) - 159.6).abs() < 1e-9,
+            "seek keeps the speed"
+        );
     }
 
     #[test]

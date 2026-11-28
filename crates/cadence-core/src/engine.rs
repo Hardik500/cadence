@@ -464,8 +464,11 @@ impl Engine {
             }
             _ => {}
         }
+        // The player's timeline is the file it plays; it only lines up with
+        // the lyrics' timeline when the version runs at the original speed.
         if let Some(p) = pos
             && h.playing != Some(false)
+            && c.clock.base_rate() == 1.0
         {
             let err = p - c.clock.position(t);
             if err.abs() > 1.0 {
@@ -493,6 +496,7 @@ impl Engine {
                 track,
                 offset_secs: pos,
                 alternatives: vec![],
+                rate: 1.0,
             },
             t,
             now,
@@ -511,7 +515,9 @@ impl Engine {
     /// audio checks are only needed now and then.
     fn player_has_timeline(&self) -> bool {
         match (&self.media, &self.current) {
-            (Some(h), Some(c)) => h.position.is_some() && hint_matches(h, &c.track),
+            (Some(h), Some(c)) => {
+                h.position.is_some() && hint_matches(h, &c.track) && c.clock.base_rate() == 1.0
+            }
             _ => false,
         }
     }
@@ -690,7 +696,17 @@ impl Engine {
         let track = rec.track.clone();
         self.current = Some(Current {
             track: rec.track,
-            clock: SyncClock::new(rec.offset_secs, t),
+            clock: {
+                let mut c = SyncClock::new(rec.offset_secs, t);
+                if rec.rate != 1.0 {
+                    log::info!(
+                        "this version plays at {:.1}% of the original's speed; lyrics follow it",
+                        rec.rate * 100.0
+                    );
+                    c.set_base_rate(rec.rate, t);
+                }
+                c
+            },
             lyrics: None,
             lyrics_loading: true,
             lyrics_id: id.clone(),
@@ -823,6 +839,10 @@ impl Engine {
                                 let _ = tx.send((id, r));
                             });
                         }
+                    }
+                    if (rec.rate - c.clock.base_rate()).abs() > 0.01 {
+                        log::info!("speed now {:.1}% of the original", rec.rate * 100.0);
+                        c.clock.set_base_rate(rec.rate, t);
                     }
                     match c.clock.observe(rec.offset_secs, t) {
                         Correction::Fold { error } => {
@@ -962,6 +982,7 @@ mod tests {
                 track: track(title),
                 offset_secs: self.song_start_pos + (clip.end - self.start).as_secs_f64(),
                 alternatives: vec![],
+                rate: 1.0,
             }))
         }
     }

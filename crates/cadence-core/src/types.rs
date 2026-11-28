@@ -63,6 +63,14 @@ pub struct Recognition {
     /// share the same audio.
     #[serde(default)]
     pub alternatives: Vec<String>,
+    /// How fast the heard audio runs relative to the catalogue recording
+    /// (1.0 = same speed; 0.96 = a 4% slowed version). Lyrics follow it.
+    #[serde(default = "one")]
+    pub rate: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 #[cfg(test)]

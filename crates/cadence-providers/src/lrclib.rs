@@ -164,6 +164,66 @@ pub fn clean_title(t: &str) -> String {
     }
 }
 
+const VERSION_WORDS: &[&str] = &[
+    "unplugged",
+    "acoustic",
+    "live",
+    "remix",
+    "lofi",
+    "lo fi",
+    "slowed",
+    "reverb",
+    "sped up",
+    "speed up",
+    "reprise",
+    "flip",
+    "mashup",
+    "cover",
+    "instrumental",
+    "version",
+    "edit",
+    "mix",
+    "remaster",
+];
+
+/// Version words in a title ("Dooron Dooron - Unplugged" → {"unplugged"}).
+fn version_tags(title: &str) -> Vec<&'static str> {
+    // Not `normalize`: that drops bracketed text, where versions usually are.
+    let words: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let t = format!(
+        " {} ",
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+    VERSION_WORDS
+        .iter()
+        .copied()
+        .filter(|w| t.contains(&format!(" {w} ")))
+        .filter(|w| *w != "remaster")
+        .collect()
+}
+
+/// Timings only carry over when the upload is for the same version: an
+/// "Unplugged" or "Lofi Flip" plays differently from the album cut, even
+/// though LRCLIB searches find the album cut's lyrics. Matching lengths are
+/// proof enough on their own.
+fn timed_for_this_version(track: &Track, r: &Record) -> bool {
+    if let (Some(a), Some(b)) = (track.duration_secs, r.duration) {
+        return (a - b).abs() <= 3.0;
+    }
+    let ours = version_tags(&track.title);
+    let theirs = version_tags(&r.track_name);
+    ours.iter().all(|w| theirs.contains(w))
+}
+
 /// Do two artist credits share a name? "Shafqat Amanat Ali & Clinton Cerejo"
 /// and "Shafqat Amanat Ali Khan; Clinton Cerejo" do; "Papon" and "Pritam,
 /// Papon, Ghalib" do.
@@ -230,11 +290,18 @@ impl LyricsProvider for Lrclib {
     async fn lyrics(&self, track: &Track) -> Result<Option<Lyrics>, ProviderError> {
         let records = self.search(track).await?;
         Ok(best(track, &records).map(|r| Lyrics {
-            synced: r
-                .synced_lyrics
-                .as_deref()
-                .map(parse_lrc)
-                .unwrap_or_default(),
+            synced: if timed_for_this_version(track, &r) {
+                r.synced_lyrics
+                    .as_deref()
+                    .map(parse_lrc)
+                    .unwrap_or_default()
+            } else {
+                log::info!(
+                    "lyrics found are timed for another version of {}; showing them untimed",
+                    track.title
+                );
+                vec![]
+            },
             plain: r.plain_lyrics.filter(|p| !p.trim().is_empty()),
             instrumental: r.instrumental,
             duration_secs: r.duration,
@@ -267,6 +334,34 @@ mod tests {
         );
         assert_eq!(clean_title("Song - Remastered 2011"), "Song");
         assert_eq!(clean_title("(Intro)"), "(Intro)");
+    }
+
+    #[test]
+    fn another_versions_timings_are_not_used() {
+        let mut t = Track {
+            title: "Dooron Dooron - Unplugged".into(),
+            artist: "Paresh Pahuja".into(),
+            album: None,
+            duration_secs: None,
+            isrc: None,
+            cover_url: None,
+            provider: "t".into(),
+            provider_track_id: None,
+        };
+        let album_cut = rec("Dooron Dooron", "Paresh Pahuja", 216.0, true);
+        assert!(!timed_for_this_version(&t, &album_cut));
+        assert!(timed_for_this_version(
+            &t,
+            &rec("Dooron Dooron (Unplugged)", "Paresh Pahuja", 190.0, true)
+        ));
+        t.duration_secs = Some(216.5);
+        assert!(
+            timed_for_this_version(&t, &album_cut),
+            "same length is the same recording"
+        );
+        t.title = "Hote Tak".into();
+        t.duration_secs = None;
+        assert!(timed_for_this_version(&t, &album_cut));
     }
 
     #[test]

@@ -188,6 +188,9 @@ pub fn parse_response(v: &Value, sent_secs: f64) -> Option<Recognition> {
             })
         })
     };
+    let skew = m.get("timeskew").and_then(Value::as_f64).unwrap_or(0.0);
+    // Ignore measurement noise around normal speed.
+    let rate = if skew.abs() > 0.008 { 1.0 + skew } else { 1.0 };
     Some(Recognition {
         track: Track {
             title,
@@ -203,7 +206,11 @@ pub fn parse_response(v: &Value, sent_secs: f64) -> Option<Recognition> {
             provider: ID.into(),
             provider_track_id: t.get("key").and_then(Value::as_str).map(str::to_string),
         },
-        offset_secs: offset + sent_secs,
+        // `timeskew` is the heard audio's speed relative to the catalogue
+        // recording, minus one (measured: a clip played at 0.96× gives
+        // −0.039). The clip covers `sent_secs × rate` of the recording.
+        offset_secs: offset + sent_secs * rate,
+        rate,
         alternatives: v
             .get("matches")
             .and_then(Value::as_array)
@@ -232,8 +239,20 @@ mod tests {
         });
         let r = parse_response(&v, 8.0).unwrap();
         assert_eq!(r.track.title, "Song");
+        assert_eq!(r.rate, 1.0, "tiny skews are noise");
         assert_eq!(r.track.album.as_deref(), Some("LP"));
         assert!((r.offset_secs - 69.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_slowed_version_reports_its_speed() {
+        let v = json!({
+            "matches": [{"id": "1", "offset": 60.0, "timeskew": -0.04}],
+            "track": {"key": "1", "title": "Song", "subtitle": "Artist"}
+        });
+        let r = parse_response(&v, 6.0).unwrap();
+        assert!((r.rate - 0.96).abs() < 1e-9);
+        assert!((r.offset_secs - (60.0 + 6.0 * 0.96)).abs() < 1e-9);
     }
 
     #[test]

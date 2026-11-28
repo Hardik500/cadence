@@ -72,6 +72,13 @@ medleys share audio with the album cut, and Shazam sometimes names the medley),
 never when Shazam lists the current song among its matches, and only after a
 second agreeing check when the player's title names neither song.
 
+**Other versions.** Shazam often matches a slowed, sped-up or lofi version to
+the original recording and reports the speed difference (`timeskew`; a clip
+played at 0.96× gives −0.039). The clock then runs at that speed so the
+original's lyric timings still line up (simulated 4%-slowed playback: error
+under 17 ms). Lyrics uploaded for a different version ("Unplugged", "Live",
+"Remix"…, or a length more than 3 s off) are shown untimed rather than wrong.
+
 **Microphone.** Room audio is quiet and its quiet moments aren't pauses, so the
 mic uses a lower silence threshold (RMS 0.0005), waits 5 s before pausing,
 ignores short gaps, ignores this computer's player info (the mic hears the
