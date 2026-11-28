@@ -8,6 +8,11 @@ Music in a browser, a local file, a game, or music in the room through your
 microphone. No sign-in to any music service.
 
 <p align="center">
+  <a href="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.mp4"><img src="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.webp" width="800" alt="Cadence demo: it hears a song, scrolls the lyrics in time, nudges timing, goes compact and follows a song switch"></a>
+  <br><sub><a href="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.mp4">Watch with sound (1080p)</a> · <a href="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo-tall.mp4">vertical</a> · song, lyrics and music in the video are made up</sub>
+</p>
+
+<p align="center">
   <img src="docs/images/lyrics.png" width="360" alt="Cadence showing time-synced lyrics with the current line highlighted">
   &nbsp;
   <img src="docs/images/listening.png" width="360" alt="Cadence waiting for music">

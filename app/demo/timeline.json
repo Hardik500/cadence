@@ -1,0 +1,60 @@
+{
+  "_": "Shared by stage.js (pictures) and audio/build.py (music, voice, sound effects). Times are seconds; the music is 120 BPM, so a bar is 2 s.",
+  "bpm": 120,
+  "duration": 44,
+  "scenes": {
+    "hookA": [0.2, 1.45],
+    "hookB": [1.5, 3.45],
+    "logo": [3.9, 6.9],
+    "winIn": [6.7, 7.6],
+    "identify": 8.2,
+    "play1": 9.5, "play1Pos": 7.5,
+    "cursorIn": 18.4,
+    "nudge": [20.5, 21.0],
+    "pin": 23.0,
+    "compact": 25.0,
+    "leave1": 26.0,
+    "switchSong": 32.0, "play2Pos": 0.98,
+    "expand": 35.5,
+    "leave2": 36.3,
+    "cursorOut": 37.0,
+    "winOut": [37.6, 38.3],
+    "outroIn": [38.2, 39.2]
+  },
+  "chips": [[8.0, "Spotify"], [8.5, "YouTube"], [9.0, "Local files"], [9.5, "The room"]],
+  "captions": [
+    [7.0, 9.9, "Play *anything.", "Whatever your computer plays, or the music around you."],
+    [10.1, 18.3, "Right on *time.", "It recognises the song and lights every line on the beat."],
+    [18.8, 24.7, "Off by a beat?|*Nudge it.", "<kbd>[</kbd> and <kbd>]</kbd> shift it 50&nbsp;ms. Cadence remembers."],
+    [25.1, 31.5, "Go *compact.", "A slim bar that stays on top while you work."],
+    [31.8, 37.5, "Switch songs.|It *follows.", "Pause, seek or skip. Colours and all."]
+  ],
+  "vo": {
+    "voice": "af_heart",
+    "speed": 1.0,
+    "lines": [
+      [0.25, "You know the tune."],
+      [1.55, "But not the words?"],
+      [4.15, "Meet Cadence. Lyrics in time with anything you play."],
+      [7.55, "Spotify, YouTube, a local file, even the room."],
+      [10.7, "It finds the song, and keeps every line on the beat."],
+      [19.0, "Off by a beat? Nudge it."],
+      [25.4, "Go compact, and keep the words on top while you work."],
+      [32.3, "Change the song, and it follows."],
+      [38.6, "Cadence. Free, open source, and on GitHub now."]
+    ]
+  },
+  "sfx": [
+    [0.2, "pop"], [0.45, "pop"], [0.7, "pop"], [0.95, "pop"],
+    [1.5, "pop"], [1.75, "pop"], [2.0, "pop"], [2.6, "glitch"],
+    [3.25, "whoosh"], [4.0, "impact"],
+    [6.6, "whoosh"],
+    [8.0, "pop"], [8.5, "pop"], [9.0, "pop"], [9.5, "chime"],
+    [10.05, "swish"], [18.75, "swish"], [25.05, "swish"], [31.75, "swish"],
+    [20.5, "click"], [21.0, "click"], [23.0, "click"], [25.0, "click"], [35.5, "click"],
+    [25.05, "whoosh-small"], [35.55, "whoosh-small"],
+    [31.0, "riser"], [32.0, "impact-light"],
+    [37.5, "whoosh"], [38.2, "impact-light"]
+  ],
+  "music": { "dropAt": 4.0, "breakdown": [24.0, 28.0], "liftAt": 32.0, "finalChord": 40.0 }
+}
