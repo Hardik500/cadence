@@ -50,6 +50,16 @@ rate, rate clamped to ±2%); errors over 2 s are treated as a seek. Silence for
 1.2 s pauses the clock at the moment silence began; sound resumes it. 30 s of
 silence forgets the song.
 
+**Player first.** When the OS media session reports the current item with a
+timeline (Windows media controls; MPRIS on Linux), the engine shows that song
+straight away with the clock anchored to the player's position, follows the
+player's pause, play and seeks, and runs one short audio check to confirm the
+song and pick up cover art. On the maintainer's PC, YouTube Music's position
+matched Shazam's within ±7 ms. While the player keeps time, audio checks run
+every 60 s instead of 20 s, and a recognizer that doesn't know the song (common
+for new or regional releases) changes nothing. macOS closed its now-playing API
+to third-party apps in 15.4, so the Mac build is audio-only.
+
 Song changes, fastest first: the OS now-playing title changes
 (`cadence-nowplaying`, Windows media controls) → drop the lyrics and identify
 from audio recorded after the change (~5 s); any gap of 0.35 s or more → a 4 s

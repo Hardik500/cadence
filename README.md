@@ -10,9 +10,12 @@ sign-in to any music service.
 - **Lyrics:** [LRCLIB](https://lrclib.net), free and open, cached on disk.
 - **Sync:** a local clock anchored to the position Shazam returns, re-checked
   every 20 s, frozen on silence, with a manual nudge.
-- **Song changes:** on Windows Cadence also watches the media title your
-  player reports (Spotify, browsers…) and re-identifies the moment it changes.
-  Everywhere, a gap in the audio triggers a quick check.
+- **Player first:** when your player reports what it's playing (Windows media
+  controls: Spotify, YouTube and YouTube Music in a browser, most players;
+  MPRIS on Linux), Cadence shows the lyrics as soon as the song starts, follows
+  pause, play and seeks instantly, and uses one short audio check to confirm.
+  Songs Shazam doesn't know still work this way. Without player info (and on
+  macOS, which no longer allows reading it) Cadence listens to the audio.
 
 It's a personal app for a few friends and costs nothing to run. The build
 isn't code-signed, so each OS asks once before the first launch (see below).

@@ -24,8 +24,13 @@ struct Cli {
 enum Cmd {
     /// List audio devices.
     Devices,
-    /// Print what the OS media controls say is playing (Windows).
+    /// Print what the OS media session says is playing.
     Nowplaying,
+    /// Compare the player's reported position with Shazam's, a few times.
+    PlayerCheck {
+        #[arg(long, default_value_t = 3)]
+        rounds: usize,
+    },
     /// Record system audio (or the mic) to a 16 kHz mono WAV.
     Capture {
         #[arg(long, default_value_t = 10.0)]
@@ -109,6 +114,7 @@ async fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let cli = Cli::parse();
     let r = match cli.cmd {
+        Cmd::PlayerCheck { rounds } => player_check(rounds).await,
         Cmd::Nowplaying => {
             println!("{:?}", cadence_nowplaying::current());
             Ok(())
@@ -658,9 +664,23 @@ async fn listen(mic: bool) -> Result<(), String> {
             cache,
         },
     );
-    let (_cmd_tx, cmd_rx) = mpsc::channel(4);
+    let (cmd_tx, cmd_rx) = mpsc::channel(4);
     let (tx, mut rx) = watch::channel(initial());
     tokio::spawn(engine.run(cmd_rx, tx));
+    // Same as the app: the player's session is the first source.
+    let hint_tx = cmd_tx.clone();
+    let _stop = cadence_nowplaying::watch(move |np| {
+        let hint = np.map(|n| cadence_core::engine::MediaHint {
+            title: n.title,
+            artist: n.artist,
+            album: n.album,
+            duration: n.duration,
+            position: n.position,
+            playing: n.playing,
+            at: n.at,
+        });
+        let _ = hint_tx.blocking_send(Command::NowPlaying(hint));
+    });
     let mut last_line = None;
     let mut last_phase = None;
     let mut last_rev = u64::MAX;
@@ -712,4 +732,31 @@ async fn listen(mic: bool) -> Result<(), String> {
             }
         }
     }
+}
+
+async fn player_check(rounds: usize) -> Result<(), String> {
+    let cap = cadence_audio::Capture::start(AudioInput::System)?;
+    let src = cap.source();
+    let r = recognizer("shazam")?;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for _ in 0..rounds {
+        let clip = src.latest(5.0).ok_or("no audio")?;
+        let np = cadence_nowplaying::current().ok_or("no player session")?;
+        let player = np
+            .position_at(clip.end)
+            .ok_or("player reports no position")?;
+        match r.recognize(&clip).await.map_err(|e| e.to_string())? {
+            Some(rec) => println!(
+                "player {:.2}s ({})  shazam {:.2}s ({})  player − shazam = {:+.0} ms",
+                player,
+                np.title,
+                rec.offset_secs,
+                rec.track.title,
+                (player - rec.offset_secs) * 1000.0
+            ),
+            None => println!("no match"),
+        }
+        tokio::time::sleep(Duration::from_secs(4)).await;
+    }
+    Ok(())
 }

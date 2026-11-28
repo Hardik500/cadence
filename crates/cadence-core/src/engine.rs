@@ -124,10 +124,46 @@ pub struct Snapshot {
 }
 
 /// What the OS says is playing (a hint, never the truth).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MediaHint {
     pub title: String,
     pub artist: String,
+    pub album: Option<String>,
+    /// Track length, if the player reports it.
+    pub duration: Option<f64>,
+    /// Playback position (s) as of `at`, if the player reports it.
+    pub position: Option<f64>,
+    /// `None` when the player doesn't say.
+    pub playing: Option<bool>,
+    pub at: Instant,
+}
+
+impl MediaHint {
+    /// Just a title and artist (no timeline), e.g. for tests or plain players.
+    pub fn titled(title: &str, artist: &str) -> Self {
+        MediaHint {
+            title: title.into(),
+            artist: artist.into(),
+            album: None,
+            duration: None,
+            position: None,
+            playing: None,
+            at: Instant::now(),
+        }
+    }
+
+    fn position_at(&self, now: Instant) -> Option<f64> {
+        let p = self.position?;
+        Some(if self.playing == Some(false) {
+            p
+        } else {
+            p + now.saturating_duration_since(self.at).as_secs_f64()
+        })
+    }
+
+    fn same_item(&self, o: &MediaHint) -> bool {
+        self.title == o.title && self.artist == o.artist
+    }
 }
 
 pub enum Command {
@@ -163,6 +199,8 @@ struct Current {
     clock: SyncClock,
     lyrics: Option<Arc<Lyrics>>,
     lyrics_loading: bool,
+    /// Identity the in-flight or last lyrics fetch was for.
+    lyrics_id: String,
     misses: u32,
 }
 
@@ -372,21 +410,101 @@ impl Engine {
         }
     }
 
+    /// The player's session is the fastest and, for most players, the most
+    /// exact source: a new item shows its lyrics at once, anchored to the
+    /// player's position, and one short audio check then confirms it.
     fn on_media(&mut self, hint: Option<MediaHint>, now: Instant) {
-        let changed = hint != self.media;
-        self.media = hint;
-        if !changed {
-            return;
-        }
-        let Some(h) = self.media.clone() else { return };
-        let mismatch = self
+        let prev = std::mem::replace(&mut self.media, hint.clone());
+        let Some(h) = hint else { return };
+        let new_item = prev.as_ref().is_none_or(|p| !p.same_item(&h));
+        let pos = h.position_at(now);
+        let matches_current = self
             .current
             .as_ref()
-            .is_none_or(|c| !hint_matches(&h, &c.track));
-        if mismatch {
-            log::info!("player says \"{} – {}\"; identifying", h.artist, h.title);
-            // Only audio from now on belongs to the new item.
-            self.reidentify(now, true);
+            .is_some_and(|c| hint_matches(&h, &c.track));
+        if new_item && !matches_current {
+            match pos {
+                Some(p) if !h.title.trim().is_empty() => self.adopt_from_player(&h, p, now),
+                _ => {
+                    log::info!("player says \"{} – {}\"; identifying", h.artist, h.title);
+                    // Only audio from now on belongs to the new item.
+                    self.reidentify(now, true);
+                }
+            }
+            return;
+        }
+        if !matches_current {
+            return;
+        }
+        // Same song: follow the player's play state and seeks immediately.
+        let t = self.secs(now);
+        let c = self.current.as_mut().unwrap();
+        match h.playing {
+            Some(false) if self.phase == Phase::Synced => {
+                c.clock.pause(t);
+                self.phase = Phase::Paused;
+            }
+            Some(true) if self.phase == Phase::Paused => {
+                c.clock.resume(t);
+                self.phase = Phase::Synced;
+            }
+            _ => {}
+        }
+        if let Some(p) = pos
+            && h.playing != Some(false)
+        {
+            let err = p - c.clock.position(t);
+            if err.abs() > 1.0 {
+                log::info!("player jumped {err:+.1} s; following it");
+                c.clock = SyncClock::new(p, t);
+                self.confirm = true;
+            }
+        }
+    }
+
+    fn adopt_from_player(&mut self, h: &MediaHint, pos: f64, now: Instant) {
+        let track = Track {
+            title: h.title.clone(),
+            artist: h.artist.clone(),
+            album: h.album.clone(),
+            duration_secs: h.duration,
+            isrc: None,
+            cover_url: None,
+            provider: "player".into(),
+            provider_track_id: None,
+        };
+        let t = self.secs(now);
+        self.adopt(
+            Recognition {
+                track,
+                offset_secs: pos,
+            },
+            t,
+            now,
+        );
+        if h.playing == Some(false) {
+            self.current.as_mut().unwrap().clock.pause(t);
+            self.phase = Phase::Paused;
+        }
+        // Confirm by ear with audio recorded after the change, as soon as there is enough.
+        self.fresh_from = now;
+        self.confirm = true;
+        self.last_check = now - Duration::from_secs(60);
+    }
+
+    /// True when the player reports a position for the current song, so
+    /// audio checks are only needed now and then.
+    fn player_has_timeline(&self) -> bool {
+        match (&self.media, &self.current) {
+            (Some(h), Some(c)) => h.position.is_some() && hint_matches(h, &c.track),
+            _ => false,
+        }
+    }
+
+    fn player_paused_this_song(&self) -> bool {
+        match (&self.media, &self.current) {
+            (Some(h), Some(c)) => h.playing == Some(false) && hint_matches(h, &c.track),
+            _ => false,
         }
     }
 
@@ -479,7 +597,14 @@ impl Engine {
                             self.cfg.quick_clip,
                         )
                     } else {
-                        (since >= self.cfg.recheck_every, self.cfg.recheck_clip)
+                        // With the player's timeline as the clock, audio only
+                        // needs to confirm now and then (fewer requests, less work).
+                        let every = if self.player_has_timeline() {
+                            self.cfg.recheck_every * 3.0
+                        } else {
+                            self.cfg.recheck_every
+                        };
+                        (since >= every, self.cfg.recheck_clip)
                     };
                     if due && fresh >= len {
                         self.confirm = false;
@@ -488,7 +613,10 @@ impl Engine {
                 }
             }
             Phase::Paused => {
-                if !silent {
+                if self.player_paused_this_song() {
+                    // The player says paused: other sound doesn't resume us,
+                    // and a long pause doesn't forget the song.
+                } else if !silent {
                     let t = self.secs(now);
                     self.current.as_mut().unwrap().clock.resume(t);
                     self.phase = Phase::Synced;
@@ -522,13 +650,16 @@ impl Engine {
     }
 
     fn adopt(&mut self, rec: Recognition, t: f64, now: Instant) {
-        log::info!(
-            "recognised {} – {} at {:.2}s via {}",
-            rec.track.artist,
-            rec.track.title,
-            rec.offset_secs,
-            rec.track.provider
-        );
+        if rec.track.provider == "player" {
+            log::info!(
+                "player says {} – {} at {:.2}s",
+                rec.track.artist,
+                rec.track.title,
+                rec.offset_secs
+            );
+        } else {
+            self.log_recognised(&rec);
+        }
         let id = rec.track.identity();
         let track = rec.track.clone();
         self.current = Some(Current {
@@ -536,6 +667,7 @@ impl Engine {
             clock: SyncClock::new(rec.offset_secs, t),
             lyrics: None,
             lyrics_loading: true,
+            lyrics_id: id.clone(),
             misses: 0,
         });
         self.content_rev += 1;
@@ -550,6 +682,16 @@ impl Engine {
             let r = svc.get(&track).await;
             let _ = tx.send((id, r));
         });
+    }
+
+    fn log_recognised(&self, rec: &Recognition) {
+        log::info!(
+            "recognised {} – {} at {:.2}s via {}",
+            rec.track.artist,
+            rec.track.title,
+            rec.offset_secs,
+            rec.track.provider
+        );
     }
 
     fn on_recognition(&mut self, o: Outcome, now: Instant) {
@@ -567,10 +709,14 @@ impl Engine {
             Ok(Some(rec)) => {
                 self.problem = None;
                 self.attempts = 0;
-                let same = self
-                    .current
-                    .as_ref()
-                    .is_some_and(|c| c.track.same_song(&rec.track));
+                let same = self.current.as_ref().is_some_and(|c| {
+                    c.track.same_song(&rec.track)
+                        || (c.track.provider == "player"
+                            && hint_matches(
+                                &MediaHint::titled(&c.track.title, &c.track.artist),
+                                &rec.track,
+                            ))
+                });
                 // The player's title is the tie-breaker between recordings
                 // that share audio (an album cut and a medley or compilation).
                 let hint_says = |t: &Track| self.media.as_ref().map(|h| hint_matches(h, t));
@@ -620,6 +766,29 @@ impl Engine {
                     self.pending = None;
                     let c = self.current.as_mut().unwrap();
                     c.misses = 0;
+                    if c.track.provider == "player" {
+                        // Confirmed by ear: take the recognizer's richer details
+                        // (cover art, ISRC), keeping the player's length if it has none.
+                        let mut better = rec.track.clone();
+                        better.duration_secs = better.duration_secs.or(c.track.duration_secs);
+                        let refetch = c.lyrics.is_none() && !c.lyrics_loading;
+                        c.track = better.clone();
+                        self.content_rev += 1;
+                        log::info!("audio confirms {} – {}", better.artist, better.title);
+                        if refetch {
+                            c.lyrics_loading = true;
+                            c.lyrics_id = better.identity();
+                            let (svc, tx, id) = (
+                                self.lyrics.clone(),
+                                self.lyrics_tx.clone(),
+                                better.identity(),
+                            );
+                            tokio::spawn(async move {
+                                let r = svc.get(&better).await;
+                                let _ = tx.send((id, r));
+                            });
+                        }
+                    }
                     match c.clock.observe(rec.offset_secs, t) {
                         Correction::Fold { error } => {
                             log::debug!("recheck error {:+.0} ms", error * 1000.0)
@@ -663,6 +832,14 @@ impl Engine {
                     }
                     Purpose::Recheck => {
                         let no_match = o.result.is_ok();
+                        if self.player_has_timeline() {
+                            // The player names the song and keeps time; a
+                            // recognizer that doesn't know it changes nothing.
+                            if no_match {
+                                log::info!("audio check found no match; keeping the player's song");
+                            }
+                            return;
+                        }
                         if let Some(c) = self.current.as_mut() {
                             c.misses += u32::from(no_match);
                             if c.misses >= 2 {
@@ -686,7 +863,7 @@ impl Engine {
         let Some(c) = self.current.as_mut() else {
             return;
         };
-        if c.track.identity() != id {
+        if c.lyrics_id != id {
             return;
         }
         c.lyrics_loading = false;
@@ -917,10 +1094,7 @@ mod tests {
         let mut r = rig(Some("First"), cfg());
         wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
         r.cmd
-            .send(Command::NowPlaying(Some(MediaHint {
-                title: "First".into(),
-                artist: "A".into(),
-            })))
+            .send(Command::NowPlaying(Some(MediaHint::titled("First", "A"))))
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -932,10 +1106,10 @@ mod tests {
 
         *r.rec.song.lock().unwrap() = Some("Second");
         r.cmd
-            .send(Command::NowPlaying(Some(MediaHint {
-                title: "Second (Official Video)".into(),
-                artist: "A".into(),
-            })))
+            .send(Command::NowPlaying(Some(MediaHint::titled(
+                "Second (Official Video)",
+                "A",
+            ))))
             .await
             .unwrap();
         // Old lyrics go at once, and the engine goes straight to identifying.
@@ -990,30 +1164,18 @@ mod tests {
     fn hints_match_decorated_titles() {
         let t = track("Hote Tak");
         assert!(hint_matches(
-            &MediaHint {
-                title: "Hote Tak (From \"Metro... In Dino\")".into(),
-                artist: "Pritam".into()
-            },
+            &MediaHint::titled("Hote Tak (From \"Metro... In Dino\")", "Pritam"),
             &t
         ));
         assert!(hint_matches(
-            &MediaHint {
-                title: "Papon - Hote Tak | Official Video".into(),
-                artist: "T-Series".into()
-            },
+            &MediaHint::titled("Papon - Hote Tak | Official Video", "T-Series"),
             &t
         ));
         assert!(!hint_matches(
-            &MediaHint {
-                title: "Khat".into(),
-                artist: "Navjot Ahuja".into()
-            },
+            &MediaHint::titled("Khat", "Navjot Ahuja"),
             &t
         ));
-        let hint = MediaHint {
-            title: "I’m Done. (I-Popstar: Vol. 1)".into(),
-            artist: "Maan Panu".into(),
-        };
+        let hint = MediaHint::titled("I’m Done. (I-Popstar: Vol. 1)", "Maan Panu");
         assert!(hint_matches(&hint, &track("I'M Done")));
         assert!(!hint_matches(
             &hint,
@@ -1027,10 +1189,10 @@ mod tests {
         c.recheck_every = 0.15;
         let mut r = rig(Some("I'M Done"), c);
         r.cmd
-            .send(Command::NowPlaying(Some(MediaHint {
-                title: "I’m Done. (I-Popstar: Vol. 1)".into(),
-                artist: "Maan Panu".into(),
-            })))
+            .send(Command::NowPlaying(Some(MediaHint::titled(
+                "I’m Done. (I-Popstar: Vol. 1)",
+                "Maan Panu",
+            ))))
             .await
             .unwrap();
         wait_until(&mut r.rx, "I'M Done", |s| {
@@ -1064,6 +1226,96 @@ mod tests {
             r.rec.calls.load(Ordering::SeqCst) - before >= 2,
             "switched on a single check"
         );
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    fn timed_hint(title: &str, pos: f64, playing: bool) -> MediaHint {
+        MediaHint {
+            position: Some(pos),
+            duration: Some(200.0),
+            playing: Some(playing),
+            at: Instant::now(),
+            ..MediaHint::titled(title, "A")
+        }
+    }
+
+    #[tokio::test]
+    async fn the_player_timeline_shows_lyrics_at_once_then_audio_confirms() {
+        let mut c = cfg();
+        c.first_clip = 5.0; // audio alone would take far longer than the asserts allow
+        c.quick_clip = 0.3;
+        let mut r = rig(Some("Song"), c);
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint(
+                "Song (Official Video)",
+                30.0,
+                true,
+            ))))
+            .await
+            .unwrap();
+        let s = wait_until(&mut r.rx, "player song", |s| s.track.is_some()).await;
+        assert_eq!(s.phase, Phase::Synced);
+        assert_eq!(s.track.as_ref().unwrap().provider, "player");
+        assert!(
+            (s.position.unwrap() - 30.0).abs() < 0.2,
+            "anchored to the player: {:?}",
+            s.position
+        );
+        // One short audio check confirms it and brings the recognizer's details.
+        let s = wait_until(&mut r.rx, "confirmed", |s| {
+            s.track.as_ref().is_some_and(|t| t.provider == "fake")
+        })
+        .await;
+        assert!(s.lyrics.is_some() || s.lyrics_loading);
+        assert_eq!(r.rec.calls.load(Ordering::SeqCst), 1);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn player_pause_and_seek_are_followed_immediately() {
+        let mut r = rig(Some("Song"), cfg());
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Synced).await;
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 31.0, false))))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Paused).await;
+        // Other sound keeps playing, but the player says paused: stay paused.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(r.rx.borrow().phase, Phase::Paused);
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 120.0, true))))
+            .await
+            .unwrap();
+        let s = wait_until(&mut r.rx, "jumped to 2:00", |s| {
+            s.phase == Phase::Synced && s.position.is_some_and(|p| (p - 120.0).abs() < 0.3)
+        })
+        .await;
+        assert!(s.track.unwrap().title.contains("Song"));
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_song_the_recognizer_doesnt_know_stays_when_the_player_names_it() {
+        let mut c = cfg();
+        c.recheck_every = 0.1;
+        let mut r = rig(None, c);
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Stay", 56.0, true))))
+            .await
+            .unwrap();
+        wait_until(&mut r.rx, "player song", |s| s.track.is_some()).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let s = r.rx.borrow().clone();
+        assert_eq!(s.phase, Phase::Synced);
+        assert_eq!(title(&s).as_deref(), Some("Stay"));
         r.cmd.send(Command::Shutdown).await.unwrap();
         r.h.await.unwrap();
     }

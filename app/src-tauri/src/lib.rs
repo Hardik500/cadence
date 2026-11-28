@@ -489,6 +489,11 @@ pub fn run() {
                 let hint = np.map(|n| MediaHint {
                     title: n.title,
                     artist: n.artist,
+                    album: n.album,
+                    duration: n.duration,
+                    position: n.position,
+                    playing: n.playing,
+                    at: n.at,
                 });
                 let _ = hint_tx.blocking_send(Command::NowPlaying(hint));
             });

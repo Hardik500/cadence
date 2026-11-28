@@ -1,6 +1,6 @@
 [package]
 name = "cadence-nowplaying"
-description = "Reads the OS now-playing title as a hint that the song changed (Windows media controls)."
+description = "Reads what the OS media session says is playing: title, artist, length, position, play state."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,3 +10,6 @@ log.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Media_Control", "Foundation"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
