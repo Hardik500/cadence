@@ -4,3 +4,5 @@ dist/
 *.wav
 .DS_Store
 app/src-tauri/gen/
+app/demo/out/
+app/demo/audio/models
