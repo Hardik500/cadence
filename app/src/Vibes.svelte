@@ -32,20 +32,22 @@
 </script>
 
 <div class="words" class:compact>
-  {#key quip}<p class="lead">{quip}</p>{/key}
-  <p class="sub">
-    {#if compact && track}{track.title} by {track.artist}{:else}{instrumental ? "It's an instrumental." : "No lyrics for this one yet."}{/if}
-  </p>
+  <p class="tag"><span aria-hidden="true">♪</span> {instrumental ? "Instrumental" : "No lyrics"}</p>
+  {#key quip}<p class="quip">{quip}</p>{/key}
+  {#if compact && track}<p class="sub">{track.title} by {track.artist}</p>{/if}
 </div>
 
 <style>
-  .words { position: relative; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 0 32px 64px; gap: 6px; }
-  .lead { margin: 14px 0 0; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; max-width: 16ch; text-wrap: balance; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.25); animation: in 0.8s ease both; }
+  /* Reads as a status, not a lyric: a small label, then a light italic caption. */
+  .words { position: relative; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 0 32px 64px; gap: 8px; }
+  .tag { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3); }
+  .tag span { letter-spacing: 0; margin-right: 2px; }
+  .quip { margin: 0; font-size: 19px; font-weight: 500; font-style: italic; line-height: 1.35; color: var(--ink-2); max-width: 22ch; text-wrap: balance; animation: in 0.8s ease both; }
   @keyframes in { from { opacity: 0; } }
-  .sub { margin: 0; font-size: 14px; color: var(--ink-2); max-width: 30ch; line-height: 1.45; }
+  .sub { margin: 0; font-size: 13px; color: var(--ink-3); }
 
-  .compact { padding: 0 154px 0 24px; gap: 2px; }
-  .compact .lead, .compact .sub { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .compact .lead { margin: 0; font-size: 19px; }
-  .compact .sub { font-size: 13px; }
+  .compact { padding: 0 154px 0 24px; gap: 3px; }
+  .compact p { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .compact .tag { font-size: 11px; }
+  .compact .quip { font-size: 16px; }
 </style>
