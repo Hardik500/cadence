@@ -189,6 +189,8 @@ pub enum Command {
     Shutdown,
 }
 
+/// Media items shorter than this are sounds, not songs.
+const MIN_SONG_SECS: f64 = 30.0;
 const NO_RECOGNITION: &str = "Can't reach the recognition service. Check your connection.";
 const RATE_LIMITED: &str = "Recognition is rate limited for now. Trying again shortly.";
 
@@ -447,6 +449,18 @@ impl Engine {
             self.media = None;
             return;
         }
+        if let Some(h) = &hint
+            && h.duration.is_some_and(|d| d < MIN_SONG_SECS)
+        {
+            // A notification or UI sound (seen: a 5 s chime from a desktop
+            // app) briefly takes the OS session. It is never the song.
+            log::info!(
+                "ignoring a {:.0} s media item \"{}\"",
+                h.duration.unwrap_or(0.0),
+                h.title
+            );
+            return;
+        }
         let prev = std::mem::replace(&mut self.media, hint.clone());
         let Some(h) = hint else { return };
         let new_item = prev.as_ref().is_none_or(|p| !p.same_item(&h))
@@ -457,11 +471,12 @@ impl Engine {
             .as_ref()
             .is_some_and(|c| hint_matches(&h, &c.track));
         if new_item && !matches_current {
-            if h.playing == Some(false) && self.current.is_some() {
+            if h.playing == Some(false) {
                 // Pausing often hands Windows' "current session" to another
-                // app's paused tab. That isn't a song change: keep the song
-                // (sound, or its absence, still pauses it) and switch only
-                // if that item starts playing.
+                // app's paused tab, and at launch it may name a video paused
+                // long ago. Neither is a song change: keep what we have (sound,
+                // or its absence, still pauses it) and switch only if that
+                // item starts playing.
                 log::info!(
                     "player shows paused \"{} – {}\"; keeping the song",
                     h.artist,
@@ -1559,6 +1574,44 @@ mod tests {
             .await
             .unwrap();
         wait_until(&mut r.rx, "Other", |s| title(s).as_deref() == Some("Other")).await;
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_short_notification_sound_never_replaces_the_song() {
+        let mut r = rig(Some("Song"), cfg());
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Synced).await;
+        let chime = MediaHint {
+            duration: Some(5.3),
+            ..timed_hint("Some App - Notification", 0.8, true)
+        };
+        r.cmd.send(Command::NowPlaying(Some(chime))).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let s = r.rx.borrow().clone();
+        assert_eq!(title(&s).as_deref(), Some("Song"));
+        assert_eq!(s.phase, Phase::Synced);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_video_paused_at_launch_is_not_shown_as_the_song() {
+        let r = rig(None, cfg());
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint(
+                "Old Video",
+                6.6,
+                false,
+            ))))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(r.rx.borrow().track, None);
         r.cmd.send(Command::Shutdown).await.unwrap();
         r.h.await.unwrap();
     }

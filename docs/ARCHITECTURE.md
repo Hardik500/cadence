@@ -74,7 +74,9 @@ second agreeing check when the player's title names neither song.
 
 **Pausing hands the session away.** On Windows, pausing often makes another
 app's paused item (a Chrome tab) the "current" media session. A new item that
-isn't playing doesn't replace the song; it is adopted only once it plays.
+isn't playing doesn't replace the song (nor is a paused one adopted at launch);
+it is adopted only once it plays. Items under 30 s are notification sounds and
+are ignored.
 A failed audio check isn't shown while the player keeps time, and the
 "can't reach" banner clears on the next answer from the service.
 

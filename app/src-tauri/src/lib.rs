@@ -334,6 +334,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let settings = MenuItem::with_id(app, "settings", "Open Settings File…", true, None::<&str>)?;
+    let logs = MenuItem::with_id(app, "logs", "Show Log File…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Cadence", true, None::<&str>)?;
     let sep = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(
@@ -348,6 +349,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
             &compact,
             &sep()?,
             &settings,
+            &logs,
             &quit,
         ],
     )?;
@@ -401,6 +403,12 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
                             .open_path(p.config_file.to_string_lossy(), None::<&str>);
                     }
                 }
+                "logs" => {
+                    if let Some(f) = log_file() {
+                        use tauri_plugin_opener::OpenerExt;
+                        let _ = app.opener().reveal_item_in_dir(&f);
+                    }
+                }
                 "quit" => app.exit(0),
                 _ => {}
             }
@@ -420,20 +428,61 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Log to `cadence.log` next to the lyrics cache (replaced on each launch),
-/// so a problem can be diagnosed from a release build with no console.
+/// Log to `cadence.log` next to the lyrics cache, so a problem can be
+/// diagnosed from a release build with no console. The previous run (or the
+/// first half of a long one) is kept as `cadence.old.log`; together they stay
+/// under ~4 MB.
 fn init_logging() {
     let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
-    if let Some(p) = Paths::system() {
-        let file = p.cache_dir.parent().map(|d| d.join("cadence.log"));
-        if let Some(f) = file
-            && std::fs::create_dir_all(f.parent().unwrap()).is_ok()
-            && let Ok(h) = std::fs::File::create(&f)
-        {
-            b.target(env_logger::Target::Pipe(Box::new(h)));
-        }
+    if let Some(f) = log_file()
+        && std::fs::create_dir_all(f.parent().unwrap()).is_ok()
+        && let Ok(w) = RotatingLog::open(f)
+    {
+        b.target(env_logger::Target::Pipe(Box::new(w)));
     }
     let _ = b.try_init();
+}
+
+fn log_file() -> Option<std::path::PathBuf> {
+    Paths::system()?
+        .cache_dir
+        .parent()
+        .map(|d| d.join("cadence.log"))
+}
+
+struct RotatingLog {
+    path: std::path::PathBuf,
+    file: std::fs::File,
+    written: u64,
+}
+
+impl RotatingLog {
+    const LIMIT: u64 = 2 * 1024 * 1024;
+
+    fn open(path: std::path::PathBuf) -> std::io::Result<Self> {
+        let _ = std::fs::rename(&path, path.with_extension("old.log"));
+        Ok(RotatingLog {
+            file: std::fs::File::create(&path)?,
+            path,
+            written: 0,
+        })
+    }
+}
+
+impl std::io::Write for RotatingLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written >= Self::LIMIT
+            && let Ok(fresh) = RotatingLog::open(self.path.clone())
+        {
+            *self = fresh;
+        }
+        let n = self.file.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// A monochrome glyph for the macOS menu bar; the full-colour icon elsewhere,
