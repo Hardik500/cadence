@@ -72,6 +72,12 @@ medleys share audio with the album cut, and Shazam sometimes names the medley),
 never when Shazam lists the current song among its matches, and only after a
 second agreeing check when the player's title names neither song.
 
+**Pausing hands the session away.** On Windows, pausing often makes another
+app's paused item (a Chrome tab) the "current" media session. A new item that
+isn't playing doesn't replace the song; it is adopted only once it plays.
+A failed audio check isn't shown while the player keeps time, and the
+"can't reach" banner clears on the next answer from the service.
+
 **Which recording.** Shazam usually lists every recording a clip matches,
 each with its own position: the same audio is often an album cut, a shorter
 single edit and a compilation (one test song's edit runs 65 s behind the

@@ -189,6 +189,9 @@ pub enum Command {
     Shutdown,
 }
 
+const NO_RECOGNITION: &str = "Can't reach the recognition service. Check your connection.";
+const RATE_LIMITED: &str = "Recognition is rate limited for now. Trying again shortly.";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Purpose {
     Initial,
@@ -290,6 +293,9 @@ pub struct Engine {
     pending: Option<Track>,
     /// The one extra attempt spent because a result disagreed with the player's title.
     hint_retry_used: bool,
+    /// A paused item from another app took over the OS session (common when
+    /// the user pauses); adopt it only once it plays.
+    media_deferred: bool,
     problem: Option<String>,
     content_rev: u64,
     results_tx: mpsc::UnboundedSender<Outcome>,
@@ -327,6 +333,7 @@ impl Engine {
             media: None,
             pending: None,
             hint_retry_used: false,
+            media_deferred: false,
             problem: None,
             content_rev: 0,
             results_tx,
@@ -403,7 +410,13 @@ impl Engine {
             level: self.source.level(),
             nudge_ms: (self.cfg.nudge * 1000.0).round() as i64,
             latency_ms: (latency * 1000.0).round() as i64,
-            problem: self.problem.clone().or_else(|| self.source.error()),
+            // While the player keeps time a failed audio check changes nothing
+            // the user can see, so don't alarm them with it.
+            problem: self
+                .problem
+                .clone()
+                .filter(|_| !(self.recognition_problem() && self.player_has_timeline()))
+                .or_else(|| self.source.error()),
             content_rev: self.content_rev,
             at: Some(now),
         }
@@ -436,13 +449,27 @@ impl Engine {
         }
         let prev = std::mem::replace(&mut self.media, hint.clone());
         let Some(h) = hint else { return };
-        let new_item = prev.as_ref().is_none_or(|p| !p.same_item(&h));
+        let new_item = prev.as_ref().is_none_or(|p| !p.same_item(&h))
+            || std::mem::take(&mut self.media_deferred);
         let pos = h.position_at(now);
         let matches_current = self
             .current
             .as_ref()
             .is_some_and(|c| hint_matches(&h, &c.track));
         if new_item && !matches_current {
+            if h.playing == Some(false) && self.current.is_some() {
+                // Pausing often hands Windows' "current session" to another
+                // app's paused tab. That isn't a song change: keep the song
+                // (sound, or its absence, still pauses it) and switch only
+                // if that item starts playing.
+                log::info!(
+                    "player shows paused \"{} – {}\"; keeping the song",
+                    h.artist,
+                    h.title
+                );
+                self.media_deferred = true;
+                return;
+            }
             match pos {
                 Some(p) if !h.title.trim().is_empty() => self.adopt_from_player(&h, p, now),
                 _ => {
@@ -516,6 +543,12 @@ impl Engine {
         self.fresh_from = now;
         self.confirm = true;
         self.last_check = now - Duration::from_secs(60);
+    }
+
+    fn recognition_problem(&self) -> bool {
+        self.problem
+            .as_deref()
+            .is_some_and(|p| p == NO_RECOGNITION || p == RATE_LIMITED)
     }
 
     /// True when the player reports a position for the current song, so
@@ -916,12 +949,15 @@ impl Engine {
                 }
             }
             Ok(None) | Err(_) => {
+                if o.result.is_ok() && self.recognition_problem() {
+                    // The service answered, so it is reachable again.
+                    self.problem = None;
+                }
                 if let Err(e) = &o.result {
+                    log::warn!("recognition failed: {e}");
                     self.problem = Some(match e {
-                        ProviderError::RateLimited(_) => {
-                            "Recognition is rate limited for now. Trying again shortly.".into()
-                        }
-                        _ => "Can't reach the recognition service. Check your connection.".into(),
+                        ProviderError::RateLimited(_) => RATE_LIMITED.into(),
+                        _ => NO_RECOGNITION.into(),
                     });
                 }
                 if matches!(o.result, Err(ProviderError::RateLimited(_))) {
@@ -1021,6 +1057,7 @@ mod tests {
         song_start_pos: f64,
         calls: AtomicUsize,
         song: Mutex<Option<&'static str>>,
+        offline: AtomicBool,
     }
     #[async_trait]
     impl Recognizer for FakeRecognizer {
@@ -1030,6 +1067,9 @@ mod tests {
         async fn recognize(&self, clip: &AudioClip) -> Result<Option<Recognition>, ProviderError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(30)).await;
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(ProviderError::Network("offline".into()));
+            }
             let Some(title) = *self.song.lock().unwrap() else {
                 return Ok(None);
             };
@@ -1107,6 +1147,7 @@ mod tests {
             song_start_pos: 50.0,
             calls: AtomicUsize::new(0),
             song: Mutex::new(song),
+            offline: AtomicBool::new(false),
         });
         let engine = Engine::new(
             cfg,
@@ -1461,6 +1502,94 @@ mod tests {
         })
         .await;
         assert!(s.track.unwrap().title.contains("Song"));
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn pausing_into_another_apps_paused_tab_keeps_the_song() {
+        let mut r = rig(Some("Song"), cfg());
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Synced).await;
+        // The user pauses; Windows hands the session to a paused Chrome tab.
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint(
+                "Some Video",
+                5.0,
+                false,
+            ))))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(title(&r.rx.borrow()).as_deref(), Some("Song"));
+        // Resuming hands it back: same song, no reload.
+        let rev = r.rx.borrow().content_rev;
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 31.0, true))))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let s = r.rx.borrow().clone();
+        assert_eq!(title(&s).as_deref(), Some("Song"));
+        assert_eq!(s.phase, Phase::Synced);
+        assert_eq!(s.content_rev, rev);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_paused_item_that_starts_playing_becomes_the_song() {
+        let mut r = rig(Some("Song"), cfg());
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Synced).await;
+        *r.rec.song.lock().unwrap() = Some("Other");
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Other", 5.0, false))))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Other", 5.0, true))))
+            .await
+            .unwrap();
+        wait_until(&mut r.rx, "Other", |s| title(s).as_deref() == Some("Other")).await;
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_is_quiet_while_the_player_keeps_time() {
+        let mut r = rig(Some("Song"), cfg());
+        r.rec.offline.store(true, Ordering::SeqCst);
+        r.cmd
+            .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Synced).await;
+        // The confirming audio check fails, but the player keeps time.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        assert!(r.rec.calls.load(Ordering::SeqCst) >= 1);
+        let s = r.rx.borrow().clone();
+        assert_eq!(s.problem, None);
+        assert_eq!(s.phase, Phase::Synced);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_offline_banner_clears_once_the_service_answers() {
+        let mut r = rig(None, cfg());
+        r.rec.offline.store(true, Ordering::SeqCst);
+        wait_until(&mut r.rx, "the banner", |s| s.problem.is_some()).await;
+        // Back online; the song isn't known, but the service answered.
+        r.rec.offline.store(false, Ordering::SeqCst);
+        wait_until(&mut r.rx, "no banner", |s| s.problem.is_none()).await;
         r.cmd.send(Command::Shutdown).await.unwrap();
         r.h.await.unwrap();
     }
