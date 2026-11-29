@@ -41,6 +41,8 @@
   const synced = $derived(lines.length > 0);
   const compact = $derived(!!s?.compact);
   const mac = $derived(s?.platform === "macos");
+  // A song is on screen, so "listen again" has something to replace.
+  const hasSong = $derived((phase === "synced" || phase === "paused") && !!s?.track);
   const permissionProblem = $derived(/allowed|permission/i.test(s?.problem ?? ""));
 
   function nudge(d) {
@@ -49,6 +51,7 @@
   function keydown(e) {
     if (e.key === "[") nudge(-50);
     if (e.key === "]") nudge(50);
+    if ((e.key === "r" || e.key === "R") && hasSong && !e.ctrlKey && !e.metaKey && !e.altKey) invoke("retry");
   }
   function wake() {
     hover = true;
@@ -141,6 +144,11 @@
         <button onclick={() => nudge(50)} aria-label="Lyrics earlier">+</button>
       </div>
     {/if}
+    {#if hasSong}
+      <button class="icon" onclick={() => invoke("retry")} aria-label="Listen again" title="Wrong song or out of sync? Listen again (R)">
+        <svg viewBox="0 0 16 16"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 1.8v2.8h-2.8" /></svg>
+      </button>
+    {/if}
     <button class="icon" class:on={s?.pinned} onclick={() => invoke("set_pinned", { pinned: !s?.pinned })} aria-label="Keep on top" title="Keep on top">
       <svg viewBox="0 0 16 16"><path d="M10 2l4 4-3 1-2.5 2.5L9 13l-6-6 3.5-.5L9 4z M3 13l3-3" /></svg>
     </button>
@@ -228,18 +236,18 @@
 
   .compact header { display: none; }
   /* Compact: one short line of status, clear of the controls on the right. */
-  .compact .center { justify-content: center; padding: 0 116px 0 24px; gap: 2px; }
+  .compact .center { justify-content: center; padding: 0 154px 0 24px; gap: 2px; }
   .compact .lead, .compact .sub { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .compact .lead { margin: 0; font-size: 19px; }
   .compact .sub { font-size: 13px; }
   .compact .pill { margin-top: 6px; padding: 4px 12px; font-size: 12px; }
   .compact .wave { display: none; }
-  .compact .plain { padding: 10px 116px 10px 24px; }
+  .compact .plain { padding: 10px 154px 10px 24px; }
   .compact .plain p { font-size: 17px; margin-bottom: 4px; }
   .compact .plain .note { display: none; }
   .compact .why { display: none; }
   .compact .plain p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .compact .problem { position: absolute; left: 12px; right: 116px; top: 8px; margin: 0; padding: 3px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(0, 0, 0, 0.45); }
+  .compact .problem { position: absolute; left: 12px; right: 154px; top: 8px; margin: 0; padding: 3px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(0, 0, 0, 0.45); }
   .compact .controls { bottom: 50%; transform: translateY(50%); }
 
   .previewtag { position: absolute; left: 12px; bottom: 10px; z-index: 4; font-size: 11px; color: var(--ink-3); }

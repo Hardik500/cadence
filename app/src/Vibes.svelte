@@ -173,7 +173,7 @@
   .compact .b1 { left: 40%; }
   .compact .b2 { left: -6%; }
   .compact .b3 { left: 62%; height: 140%; top: -20%; }
-  .compact .words { padding: 0 116px 0 24px; gap: 2px; }
+  .compact .words { padding: 0 154px 0 24px; gap: 2px; }
   .compact .lead, .compact .sub { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .compact .lead { margin: 0; font-size: 19px; }
   .compact .sub { font-size: 13px; }

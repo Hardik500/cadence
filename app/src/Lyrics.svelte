@@ -120,7 +120,7 @@
   .compact p { font-size: 19px; padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .compact .gaprow { font-size: 19px; padding: 3px 0; height: calc(1.2em + 6px); }
   .compact p.hidden { visibility: hidden; }
-  .compact .track { padding: 0 110px 0 24px; }
+  .compact .track { padding: 0 148px 0 24px; }
   .compact { -webkit-mask: none; mask: none; }
 
   .dots { display: inline-flex; gap: 9px; height: 1.2em; align-items: center; animation: appear 0.4s ease both; }

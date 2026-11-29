@@ -1343,6 +1343,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listen_again_drops_the_song_and_identifies_from_fresh_audio() {
+        let mut r = rig(Some("First"), cfg());
+        wait_until(&mut r.rx, "First", |s| title(s).as_deref() == Some("First")).await;
+        // The recheck is a minute away; "listen again" must not wait for it.
+        *r.rec.song.lock().unwrap() = Some("Second");
+        let asked = Instant::now();
+        r.cmd.send(Command::Retry).await.unwrap();
+        wait_until(&mut r.rx, "the song dropped", |s| s.track.is_none()).await;
+        let s = wait_until(&mut r.rx, "Second", |s| {
+            title(s).as_deref() == Some("Second") && s.phase == Phase::Synced
+        })
+        .await;
+        assert!(asked.elapsed() < Duration::from_secs(2));
+        let truth = 50.0 + (s.at.unwrap() - r.start).as_secs_f64();
+        assert!((s.position.unwrap() - truth).abs() < 0.01);
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_player_title_naming_neither_song_needs_two_agreeing_checks() {
         let mut c = cfg();
         c.recheck_every = 0.15;
