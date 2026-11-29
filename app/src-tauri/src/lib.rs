@@ -30,6 +30,8 @@ struct AppState {
     latest: watch::Receiver<Snapshot>,
     palette: Mutex<Option<palette::Palette>>,
     menu: Mutex<Option<TrayChecks>>,
+    /// True while the window shows the no-lyrics screen and wants a fast level feed.
+    vibe: watch::Sender<bool>,
 }
 
 /// Keeps the now-playing watcher alive for the app's lifetime.
@@ -112,6 +114,35 @@ fn start_capture(input: AudioInput) -> (Option<Capture>, Arc<dyn AudioSource>) {
 #[tauri::command]
 fn current_state(state: State<'_, Arc<AppState>>) -> UiState {
     state.ui()
+}
+
+/// The no-lyrics screen asks for a fast loudness feed while it's showing.
+#[tauri::command]
+fn set_vibe(on: bool, state: State<'_, Arc<AppState>>) {
+    state.vibe.send_replace(on);
+}
+
+/// Emit the loudness of the last ~70 ms at ~15 Hz, only while the window
+/// asks for it and is visible. Off, it sleeps until asked again.
+async fn level_feed(app: AppHandle, state: Arc<AppState>) {
+    let mut on = state.vibe.subscribe();
+    loop {
+        if on.wait_for(|v| *v).await.is_err() {
+            return;
+        }
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(66));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while *on.borrow() {
+            tick.tick().await;
+            if !window(&app).is_some_and(|w| w.is_visible().unwrap_or(false)) {
+                continue;
+            }
+            let src = state.capture.lock().unwrap().as_ref().map(|c| c.source());
+            if let Some(level) = src.and_then(|s| s.latest(0.07)).map(|c| c.rms()) {
+                let _ = app.emit("cadence://level", level);
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -480,8 +511,10 @@ pub fn run() {
                 latest: snap_rx.clone(),
                 palette: Mutex::new(None),
                 menu: Mutex::new(None),
+                vibe: watch::channel(false).0,
             });
             app.manage(state.clone());
+            tauri::async_runtime::spawn(level_feed(app.handle().clone(), state.clone()));
 
             // The OS now-playing title, as a hint that the song changed.
             let hint_tx = state.cmd.clone();
@@ -566,6 +599,7 @@ pub fn run() {
             set_pinned,
             set_compact,
             set_input,
+            set_vibe,
             open_privacy_settings
         ])
         .run(tauri::generate_context!())

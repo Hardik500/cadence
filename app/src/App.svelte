@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { invoke, onState, windowAction, isPreview } from "./lib/bridge.js";
   import Lyrics from "./Lyrics.svelte";
+  import Vibes from "./Vibes.svelte";
 
   let s = $state(null);
   // Local clock: the last reported position and when we got it.
@@ -105,12 +106,7 @@
     {:else if (phase === "synced" || phase === "paused") && s?.lyricsLoading}
       <div class="center"><div class="wave busy"><i></i><i></i><i></i><i></i><i></i></div></div>
     {:else if phase === "synced" || phase === "paused"}
-      <div class="center">
-        <p class="lead">No lyrics for this one</p>
-        <p class="sub">
-          {#if compact && s?.track}{s.track.title} by {s.track.artist}{:else}{s?.lyrics?.instrumental ? "It's an instrumental." : "Nobody has added lyrics for this song yet."}{/if}
-        </p>
-      </div>
+      <Vibes track={s?.track} instrumental={!!s?.lyrics?.instrumental} paused={phase === "paused"} {compact} level={s?.level ?? 0} />
     {:else if phase === "notFound"}
       <div class="center">
         <p class="lead">Couldn't find this song</p>

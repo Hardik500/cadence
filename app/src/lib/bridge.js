@@ -1,7 +1,8 @@
 // Talks to the Rust side. Outside Tauri (plain `npm run dev` in a browser)
 // it runs a preview harness so the window can be designed and screenshotted
 // without audio: pick a state with ?preview=synced|listening|identifying|
-// notfound|plain|paused|compact|problem.
+// notfound|plain|nolyrics|paused|compact|problem
+// (add &compact=1, &paused or &instrumental to combine).
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -21,6 +22,16 @@ export async function onState(cb) {
     return un;
   }
   return preview.start(cb);
+}
+
+// Fast loudness feed (~15 Hz) for the no-lyrics screen. Only flows after
+// invoke("set_vibe", { on: true }).
+export async function onLevel(cb) {
+  if (inTauri) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen("cadence://level", (e) => cb(e.payload));
+  }
+  return preview.onLevel(cb);
 }
 
 export async function windowAction(action) {
@@ -58,6 +69,7 @@ const preview = {
     }
     if (cmd === "set_pinned") (this.pinned = args.pinned), this.emit();
     if (cmd === "set_compact") (this.compact = args.compact), this.emit();
+    if (cmd === "set_vibe") this.vibe = args.on;
     return Promise.resolve();
   },
   start(cb) {
@@ -70,9 +82,21 @@ const preview = {
     this.emit();
     return () => {};
   },
+  // A fake beat: a kick every ~0.47 s (128 bpm) over a quieter bed.
+  onLevel(cb) {
+    const t0 = performance.now();
+    const id = setInterval(() => {
+      if (!this.vibe) return;
+      const t = (performance.now() - t0) / 1000;
+      const kick = Math.exp(-((t % 0.469) * 9));
+      cb(0.02 + 0.08 * kick + 0.01 * Math.random());
+    }, 66);
+    return () => clearInterval(id);
+  },
   emit() {
     const m = this.mode;
     const synced = ["synced", "paused", "compact", "problem"].includes(m);
+    const still = m === "paused" || new URLSearchParams(location.search).has("paused");
     const track = synced || m === "plain" || m === "nolyrics"
       ? { title: "The Quiet Hours of a Very Long Evening", artist: "Paper Lanterns", album: "Night Bus", coverUrl: null }
       : null;
@@ -80,14 +104,16 @@ const preview = {
       ? { synced: LRC.map(([time, text]) => ({ time, text })), plain: null, instrumental: false, source: "preview" }
       : m === "plain"
         ? { synced: [], plain: LRC.map((l) => l[1]).filter(Boolean).join("\n"), instrumental: false, source: "preview" }
-        : null;
+        : m === "nolyrics"
+          ? { synced: [], plain: null, instrumental: new URLSearchParams(location.search).has("instrumental"), source: "preview" }
+          : null;
     this.cb({
-      phase: { nolyrics: "synced", synced: "synced", compact: "synced", problem: "synced", plain: "synced", paused: "paused", listening: "listening", identifying: "identifying", notfound: "notFound" }[m],
+      phase: still ? "paused" : { nolyrics: "synced", synced: "synced", compact: "synced", problem: "synced", plain: "synced", paused: "paused", listening: "listening", identifying: "identifying", notfound: "notFound" }[m],
       track,
       lyrics,
       lyricsLoading: false,
       position: track ? this.at : null,
-      rate: m === "paused" ? 0 : 1,
+      rate: still ? 0 : 1,
       level: m === "listening" ? 0 : 0.2,
       nudgeMs: this.nudge || 0,
       problem: m === "problem" ? "Can't reach the recognition service. Check your connection." : null,

@@ -15,7 +15,8 @@ cargo clippy --workspace --exclude cadence-app --all-targets -- -D warnings
 
 cd app && npm ci
 npm run dev                      # UI only, in a browser, with a preview harness:
-                                 # ?preview=synced|listening|identifying|notfound|plain|paused|compact|problem
+                                 # ?preview=synced|listening|identifying|notfound|plain|nolyrics|paused|compact|problem
+                                 # (&compact=1, &paused, &instrumental combine)
 npx tauri dev                    # the real app
 npx tauri build                  # installers for this OS
 ```

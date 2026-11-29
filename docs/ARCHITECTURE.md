@@ -98,6 +98,13 @@ mic uses a lower silence threshold (RMS 0.0005), waits 5 s before pausing,
 ignores short gaps, ignores this computer's player info (the mic hears the
 room), and every clip is normalised before fingerprinting. It never falls back to the idle screen while sound plays.
 
+**No lyrics.** A song with no lyrics gets a "vibes" screen (`app/src/Vibes.svelte`):
+cover-coloured blobs that pulse with loudness and a rotating one-liner. The 4 Hz
+snapshot is too slow to pulse to, so while that screen is visible and playing
+the window calls `set_vibe(true)` and the shell emits `cadence://level` (RMS of
+the last 70 ms) at ~15 Hz; otherwise the feed sleeps. It reads the capture ring
+only, so the engine is untouched.
+
 Lyrics choice: Shazam gives no length, so Cadence asks Apple's public lookup
 (by the Apple Music id Shazam links to). LRCLIB is searched by title, uploads
 are matched to the artist loosely, uploads more than 3 s off the length are
