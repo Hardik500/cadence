@@ -135,7 +135,8 @@
   .compact .track { padding: 0 148px 0 24px; }
   .compact { -webkit-mask: none; mask: none; }
 
-  .dots { display: inline-flex; gap: 9px; height: 1.2em; align-items: center; animation: appear 0.4s ease both; }
+  /* Inline padding: the dots breathe up to 1.18x, and compact rows clip overflow. */
+  .dots { display: inline-flex; padding: 0 2px; gap: 9px; height: 1.2em; align-items: center; animation: appear 0.4s ease both; }
   .dots i { width: 11px; height: 11px; border-radius: 50%; background: #fff; animation: breath 2.4s ease-in-out infinite; }
   .dots i:nth-child(1) { opacity: calc(0.3 + 0.7 * min(1, var(--p) * 3)); }
   .dots i:nth-child(2) { opacity: calc(0.3 + 0.7 * clamp(0, var(--p) * 3 - 1, 1)); }
