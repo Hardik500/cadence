@@ -38,11 +38,11 @@
 </div>
 
 <style>
-  /* Reads as a status, not a lyric: a small label, then a light italic caption. */
+  /* Reads as a status, not a lyric: a small label, then a lighter caption. */
   .words { position: relative; height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 0 32px 64px; gap: 8px; }
   .tag { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3); }
   .tag span { letter-spacing: 0; margin-right: 2px; }
-  .quip { margin: 0; font-size: 19px; font-weight: 500; font-style: italic; line-height: 1.35; color: var(--ink-2); max-width: 22ch; text-wrap: balance; animation: in 0.8s ease both; }
+  .quip { margin: 0; font-size: 19px; font-weight: 500; line-height: 1.35; color: var(--ink-2); max-width: 22ch; text-wrap: balance; animation: in 0.8s ease both; }
   @keyframes in { from { opacity: 0; } }
   .sub { margin: 0; font-size: 13px; color: var(--ink-3); }
 
