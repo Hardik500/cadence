@@ -3,6 +3,7 @@
   import { invoke, onState, windowAction, isPreview } from "./lib/bridge.js";
   import Lyrics from "./Lyrics.svelte";
   import Vibes from "./Vibes.svelte";
+  import Ambient from "./Ambient.svelte";
 
   let s = $state(null);
   // Local clock: the last reported position and when we got it.
@@ -43,6 +44,9 @@
   const mac = $derived(s?.platform === "macos");
   // A song is on screen, so "listen again" has something to replace.
   const hasSong = $derived((phase === "synced" || phase === "paused") && !!s?.track);
+  const noLyrics = $derived(hasSong && !synced && !s?.lyrics?.plain && !s?.lyricsLoading);
+  // True during a long instrumental stretch of synced lyrics (set by Lyrics).
+  let lyricsQuiet = $state(false);
   const permissionProblem = $derived(/allowed|permission/i.test(s?.problem ?? ""));
 
   function nudge(d) {
@@ -99,8 +103,11 @@
   </header>
 
   <section class="stage">
+    {#if hasSong}
+      <Ambient active={noLyrics || (synced && lyricsQuiet)} paused={phase === "paused"} {compact} level={s?.level ?? 0} song={s.track.title} />
+    {/if}
     {#if (phase === "synced" || phase === "paused") && synced}
-      <Lyrics {lines} {pos} {compact} />
+      <Lyrics {lines} {pos} {compact} bind:ambient={lyricsQuiet} />
     {:else if (phase === "synced" || phase === "paused") && s?.lyrics?.plain}
       <div class="plain">
         <p class="note">These lyrics aren't timed, so they won't scroll by themselves.</p>
@@ -109,7 +116,7 @@
     {:else if (phase === "synced" || phase === "paused") && s?.lyricsLoading}
       <div class="center"><div class="wave busy"><i></i><i></i><i></i><i></i><i></i></div></div>
     {:else if phase === "synced" || phase === "paused"}
-      <Vibes track={s?.track} instrumental={!!s?.lyrics?.instrumental} paused={phase === "paused"} {compact} level={s?.level ?? 0} />
+      <Vibes track={s?.track} instrumental={!!s?.lyrics?.instrumental} {compact} />
     {:else if phase === "notFound"}
       <div class="center">
         <p class="lead">Couldn't find this song</p>

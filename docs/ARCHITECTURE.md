@@ -102,12 +102,14 @@ room), and every clip is normalised before fingerprinting. It never falls back t
 engine drops the song and identifies from audio recorded after the press, the
 same path as switching input.
 
-**No lyrics.** A song with no lyrics gets a "vibes" screen (`app/src/Vibes.svelte`):
-cover-coloured blobs that pulse with loudness and a rotating one-liner. The 4 Hz
-snapshot is too slow to pulse to, so while that screen is visible and playing
-the window calls `set_vibe(true)` and the shell emits `cadence://level` (RMS of
-the last 70 ms) at ~15 Hz; otherwise the feed sleeps. It reads the capture ring
-only, so the engine is untouched.
+**No lyrics and instrumental stretches.** `app/src/Ambient.svelte` draws a
+music visual in the cover's colours (one of five scenes, random per song,
+swapped every minute) for songs without lyrics and, behind the lyrics, during
+long intros, breaks and outros (`Lyrics.svelte` reports those). The 4 Hz
+snapshot is too slow to pulse to, so while the visual shows and plays the
+window calls `set_vibe(true)` and the shell emits `cadence://level` (RMS of
+the last 70 ms) at ~15 Hz; otherwise the feed sleeps. It reads the capture
+ring only, so the engine is untouched.
 
 Lyrics choice: Shazam gives no length, so Cadence asks Apple's public lookup
 (by the Apple Music id Shazam links to). LRCLIB is searched by title, uploads

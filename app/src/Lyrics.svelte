@@ -3,7 +3,9 @@
   // to it. Lines further from the current one are dimmer and softer. Long
   // instrumental gaps show three filling dots on their own row, in the flow
   // of the lyrics, so they never sit on top of a line.
-  let { lines, pos, compact = false } = $props();
+  // `ambient` reports a long instrumental stretch (intro, break, outro) so
+  // the window can show the music visual behind the lyrics.
+  let { lines, pos, compact = false, ambient = $bindable(false) } = $props();
 
   let viewport = $state();
   let track = $state();
@@ -32,6 +34,16 @@
     if (blank(index) && next.time - cur.time > 3) return { from: cur.time, to: next.time, at: index, inline: true };
     if (next.time - cur.time > 10 && pos - cur.time > 6) return { from: cur.time + 6, to: next.time, at: index };
     return null;
+  });
+  const quiet = $derived.by(() => {
+    if (!lines.length) return false;
+    if (index < 0) return lines[0].time - pos > 4;
+    if (index === lines.length - 1) return pos - lines[index].time > 8;
+    if (!gap || gap.to - pos <= 3) return false;
+    return !gap.inline || gap.to - gap.from >= 8;
+  });
+  $effect(() => {
+    ambient = quiet;
   });
   const progress = $derived(gap ? Math.min(1, Math.max(0, (pos - gap.from) / (gap.to - gap.from))) : 0);
   // Which row to centre: the dots row while waiting, otherwise the current line.
