@@ -93,7 +93,7 @@ Locations: Windows `%APPDATA%\Cadence\Cadence\config\settings.toml`, macOS
 `~/Library/Application Support/app.Cadence.Cadence/settings.toml`, Linux
 `~/.config/cadence/settings.toml`.
 
-A log of the last session is kept next to the cache: Windows
+Logs of this run and the one before (`cadence.old.log`) are kept next to the cache, and **Show Log File…** in the tray opens them: Windows
 `%LOCALAPPDATA%\Cadence\Cadence\cache\cadence.log`, macOS
 `~/Library/Caches/app.Cadence.Cadence/cadence.log`, Linux `~/.cache/cadence/cadence.log`.
 
