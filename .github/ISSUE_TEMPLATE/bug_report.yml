@@ -1,0 +1,50 @@
+name: Bug report
+description: Wrong lyrics, bad timing, a crash, or something that doesn't work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time. Please don't paste API keys or anything private.
+  - type: input
+    id: version
+    attributes:
+      label: Cadence version
+      description: Shown in the installer name, e.g. 0.1.8.
+      placeholder: 0.1.8
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [Windows 11, Windows 10, macOS, Linux]
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version and player
+      placeholder: e.g. Windows 11 24H2, Spotify desktop
+  - type: dropdown
+    id: detection
+    attributes:
+      label: Song detection mode
+      options:
+        - Media session only
+        - Listen + SongRec (unofficial Shazam)
+        - Listen + AudD (your own API key)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: For lyrics or timing problems, name the song and artist.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Tray → Show Log File… and attach `cadence.log` (drag the file here), or paste the relevant lines.
