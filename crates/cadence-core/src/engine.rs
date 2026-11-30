@@ -11,6 +11,10 @@
 //! 2. a gap in the audio (track change, pause, seek): confirm with a short
 //!    clip as soon as there is enough fresh sound;
 //! 3. a periodic re-check while synced.
+//!
+//! With no recognizers (media-session mode) the engine is player-only: it
+//! never reads audio or starts a recognition, and the OS media session alone
+//! decides the song, its position, pause and play.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -186,6 +190,9 @@ pub enum Command {
     SetSource(Arc<dyn AudioSource>, f64, f64),
     /// The OS now-playing item changed.
     NowPlaying(Option<MediaHint>),
+    /// Swap the recognizers (the detection mode changed). An empty chain
+    /// makes the engine player-only. Send it before the matching `SetSource`.
+    SetRecognizers(RecognizerChain),
     Shutdown,
 }
 
@@ -222,6 +229,8 @@ struct Current {
     /// Zero for a plain track; e.g. −20 s for a music video with an intro.
     player_offset: f64,
     misses: u32,
+    /// The player gave no position, and nothing else will: show lyrics untimed.
+    untimed: bool,
 }
 
 pub struct LyricsService {
@@ -246,16 +255,7 @@ impl LyricsService {
         {
             // Timings for a different cut of the song are worse than none.
             log::info!("lyrics timed for {b:.0}s but track is {a:.0}s; showing plain");
-            if l.plain.is_none() {
-                l.plain = Some(
-                    l.synced
-                        .iter()
-                        .map(|x| x.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-            }
-            l.synced.clear();
+            l.drop_timings();
         }
         if let Some(c) = &self.cache {
             c.put(track, found.as_ref());
@@ -345,6 +345,11 @@ impl Engine {
         }
     }
 
+    /// False in media-session mode: no recognizers, so no audio is read.
+    fn listens(&self) -> bool {
+        !self.recognizers.is_empty()
+    }
+
     fn secs(&self, t: Instant) -> f64 {
         t.saturating_duration_since(self.t0).as_secs_f64()
     }
@@ -409,7 +414,11 @@ impl Engine {
             } else {
                 0.0
             },
-            level: self.source.level(),
+            level: if self.listens() {
+                self.source.level()
+            } else {
+                0.0
+            },
             nudge_ms: (self.cfg.nudge * 1000.0).round() as i64,
             latency_ms: (latency * 1000.0).round() as i64,
             // While the player keeps time a failed audio check changes nothing
@@ -426,7 +435,14 @@ impl Engine {
 
     fn command(&mut self, c: Command, now: Instant) {
         match c {
-            Command::Retry => self.reidentify(now, true),
+            Command::Retry => {
+                self.reidentify(now, true);
+                if !self.listens() {
+                    // Nothing to listen to: take the player's item afresh.
+                    let h = self.media.clone();
+                    self.on_media(h, now);
+                }
+            }
             Command::Nudge(ms) => self.cfg.nudge += ms as f64 / 1000.0,
             Command::SetNudge(ms) => self.cfg.nudge = ms as f64 / 1000.0,
             Command::SetSource(s, latency, bluetooth) => {
@@ -436,6 +452,13 @@ impl Engine {
                 self.reidentify(now, true);
             }
             Command::NowPlaying(hint) => self.on_media(hint, now),
+            Command::SetRecognizers(chain) => {
+                self.recognizers = Arc::new(chain);
+                // Sound heard so far means nothing to the new mode.
+                self.sound_since = None;
+                self.silent_since = Some(now);
+                self.confirm = false;
+            }
             Command::Shutdown => {}
         }
     }
@@ -462,9 +485,19 @@ impl Engine {
             return;
         }
         let prev = std::mem::replace(&mut self.media, hint.clone());
-        let Some(h) = hint else { return };
+        let Some(h) = hint else {
+            if !self.listens() && self.current.is_some() {
+                // The player went away, and only the player tells us what plays.
+                log::info!("the media session ended; waiting for a player");
+                self.reidentify(now, true);
+            }
+            return;
+        };
         let new_item = prev.as_ref().is_none_or(|p| !p.same_item(&h))
-            || std::mem::take(&mut self.media_deferred);
+            || std::mem::take(&mut self.media_deferred)
+            // Player-only, with nothing on screen (the song ended, or Listen
+            // again): the item playing now is the song, even if it's the same one.
+            || (!self.listens() && self.current.is_none());
         let pos = h.position_at(now);
         let matches_current = self
             .current
@@ -487,6 +520,17 @@ impl Engine {
             }
             match pos {
                 Some(p) if !h.title.trim().is_empty() => self.adopt_from_player(&h, p, now),
+                None if !self.listens() && !h.title.trim().is_empty() => {
+                    // No timeline and no listening: the song is known, its
+                    // position isn't. Untimed lyrics beat wrongly timed ones.
+                    log::info!(
+                        "player says \"{} – {}\" without a position; lyrics untimed",
+                        h.artist,
+                        h.title
+                    );
+                    self.adopt_from_player(&h, 0.0, now);
+                    self.current.as_mut().unwrap().untimed = true;
+                }
                 _ => {
                     log::info!("player says \"{} – {}\"; identifying", h.artist, h.title);
                     // Only audio from now on belongs to the new item.
@@ -614,6 +658,10 @@ impl Engine {
     }
 
     pub fn tick(&mut self, now: Instant) {
+        if !self.listens() {
+            self.player_tick(now);
+            return;
+        }
         let mic = self.source.is_microphone();
         let (silence_rms, pause_after, gap_min) = if mic {
             // Gaps in room audio are noise, not track changes.
@@ -725,7 +773,28 @@ impl Engine {
         }
     }
 
+    /// Player-only: the player drives pause, play and seeks through
+    /// [`Command::NowPlaying`]; time only needs to notice the song ending.
+    fn player_tick(&mut self, now: Instant) {
+        if self.phase != Phase::Synced {
+            return;
+        }
+        let t = self.secs(now);
+        let Some(cur) = self.current.as_ref() else {
+            return;
+        };
+        let end = cur
+            .track
+            .duration_secs
+            .or(cur.lyrics.as_ref().and_then(|l| l.duration_secs));
+        if !cur.untimed && end.is_some_and(|d| cur.clock.position(t) > d + 1.0) {
+            // Over; the player's next report names what comes next.
+            self.reidentify(now, true);
+        }
+    }
+
     fn start(&mut self, purpose: Purpose, secs: f64) {
+        debug_assert!(self.listens(), "no recognition without recognizers");
         let Some(clip) = self.source.latest(secs).map(AudioClip::normalized) else {
             return;
         };
@@ -778,6 +847,7 @@ impl Engine {
             recording: rec.alternatives.first().map(|a| a.id.clone()),
             player_offset: 0.0,
             misses: 0,
+            untimed: false,
         });
         self.content_rev += 1;
         self.phase = Phase::Synced;
@@ -805,6 +875,10 @@ impl Engine {
 
     fn on_recognition(&mut self, o: Outcome, now: Instant) {
         self.in_flight = false;
+        if !self.listens() {
+            // Started before listening was turned off; its answer is moot.
+            return;
+        }
         let t = self.secs(o.clip_end);
         // Audio from before a known change is stale: ignore what it says.
         if o.clip_end <= self.fresh_from {
@@ -1032,7 +1106,14 @@ impl Engine {
         }
         c.lyrics_loading = false;
         match r {
-            Ok(l) => c.lyrics = l.map(Arc::new),
+            Ok(l) => {
+                c.lyrics = l.map(|mut l| {
+                    if c.untimed {
+                        l.drop_timings();
+                    }
+                    Arc::new(l)
+                })
+            }
             Err(e) => {
                 log::warn!("lyrics fetch failed: {e}");
                 self.problem = Some("Couldn't load lyrics. Check your connection.".into());
@@ -1703,6 +1784,136 @@ mod tests {
             "{:?} vs {expected}",
             s.position
         );
+        r.cmd.send(Command::Shutdown).await.unwrap();
+        r.h.await.unwrap();
+    }
+
+    /// Counts every read, so a test can prove nothing touched the audio.
+    struct WatchedSource {
+        reads: AtomicUsize,
+    }
+    impl AudioSource for WatchedSource {
+        fn latest(&self, secs: f64) -> Option<AudioClip> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            Some(AudioClip {
+                samples: vec![0.1; (secs * 16_000.0) as usize],
+                end: Instant::now(),
+            })
+        }
+    }
+
+    /// Media-session mode: an empty recognizer chain. Returns the source so
+    /// the test can check it was never read.
+    fn player_only_rig() -> (
+        Arc<WatchedSource>,
+        mpsc::Sender<Command>,
+        watch::Receiver<Snapshot>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let src = Arc::new(WatchedSource {
+            reads: AtomicUsize::new(0),
+        });
+        let engine = Engine::new(
+            cfg(),
+            src.clone(),
+            RecognizerChain {
+                recognizers: vec![],
+                fallback_on_no_match: false,
+            },
+            LyricsService {
+                chain: LyricsChain {
+                    providers: vec![Arc::new(FakeLyrics)],
+                },
+                cache: None,
+            },
+        );
+        let (cmd, cmd_rx) = mpsc::channel(4);
+        let (tx, rx) = watch::channel(engine.snapshot(Instant::now()));
+        let h = tokio::spawn(engine.run(cmd_rx, tx));
+        (src, cmd, rx, h)
+    }
+
+    #[tokio::test]
+    async fn media_session_mode_follows_the_player_and_never_reads_audio() {
+        let (src, cmd, mut rx, h) = player_only_rig();
+        // Audio is "playing" (the source would return sound) but nobody asks.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(rx.borrow().phase, Phase::Listening);
+        cmd.send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
+            .await
+            .unwrap();
+        let s = wait_until(&mut rx, "lyrics from the player", |s| s.lyrics.is_some()).await;
+        assert_eq!(s.phase, Phase::Synced);
+        assert!(s.lyrics.unwrap().is_synced());
+        // Long past the audio pause and recheck times, still synced.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rx.borrow().phase, Phase::Synced);
+        // Pause, seek and play come from the player alone.
+        cmd.send(Command::NowPlaying(Some(timed_hint("Song", 31.0, false))))
+            .await
+            .unwrap();
+        wait_for(&mut rx, Phase::Paused).await;
+        cmd.send(Command::NowPlaying(Some(timed_hint("Song", 120.0, true))))
+            .await
+            .unwrap();
+        wait_until(&mut rx, "jumped to 2:00", |s| {
+            s.phase == Phase::Synced && s.position.is_some_and(|p| (p - 120.0).abs() < 0.3)
+        })
+        .await;
+        // Listen again re-reads the player instead of listening.
+        cmd.send(Command::Retry).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(title(&rx.borrow()).as_deref(), Some("Song"));
+        // The session going away clears the song.
+        cmd.send(Command::NowPlaying(None)).await.unwrap();
+        wait_for(&mut rx, Phase::Listening).await;
+        assert_eq!(src.reads.load(Ordering::SeqCst), 0, "audio was read");
+        cmd.send(Command::Shutdown).await.unwrap();
+        h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn media_session_mode_without_a_timeline_shows_lyrics_untimed() {
+        let (src, cmd, mut rx, h) = player_only_rig();
+        cmd.send(Command::NowPlaying(Some(MediaHint {
+            playing: Some(true),
+            ..MediaHint::titled("Song", "A")
+        })))
+        .await
+        .unwrap();
+        let s = wait_until(&mut rx, "lyrics", |s| s.lyrics.is_some()).await;
+        let l = s.lyrics.unwrap();
+        assert!(!l.is_synced());
+        assert_eq!(l.plain.as_deref(), Some("a\nb"));
+        assert_eq!(src.reads.load(Ordering::SeqCst), 0);
+        cmd.send(Command::Shutdown).await.unwrap();
+        h.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn turning_listening_off_stops_recognition() {
+        let mut r = rig(Some("T"), cfg());
+        wait_for(&mut r.rx, Phase::Synced).await;
+        r.cmd
+            .send(Command::SetRecognizers(RecognizerChain {
+                recognizers: vec![],
+                fallback_on_no_match: false,
+            }))
+            .await
+            .unwrap();
+        r.cmd
+            .send(Command::SetSource(
+                Arc::new(crate::audio::NoAudio),
+                0.0,
+                0.0,
+            ))
+            .await
+            .unwrap();
+        wait_for(&mut r.rx, Phase::Listening).await;
+        let calls = r.rec.calls.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(r.rec.calls.load(Ordering::SeqCst), calls);
+        assert_eq!(r.rx.borrow().phase, Phase::Listening);
         r.cmd.send(Command::Shutdown).await.unwrap();
         r.h.await.unwrap();
     }

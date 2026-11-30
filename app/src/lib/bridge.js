@@ -2,7 +2,9 @@
 // it runs a preview harness so the window can be designed and screenshotted
 // without audio: pick a state with ?preview=synced|listening|identifying|
 // notfound|plain|nolyrics|paused|compact|problem
-// (add &compact=1, &paused or &instrumental to combine).
+// (add &compact=1, &paused or &instrumental to combine; &settings opens the
+// detection sheet, &notice shows the opt-in notice, &detection=shazam|audd,
+// &platform=macos).
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -22,6 +24,16 @@ export async function onState(cb) {
     return un;
   }
   return preview.start(cb);
+}
+
+// The tray's "Song Detection…" asks the window to open its settings sheet.
+export async function onOpenSettings(cb) {
+  if (inTauri) {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen("cadence://open-settings", () => cb());
+  }
+  if (new URLSearchParams(location.search).has("settings")) setTimeout(cb, 0);
+  return () => {};
 }
 
 // Fast loudness feed (~15 Hz) for the no-lyrics screen. Only flows after
@@ -70,6 +82,14 @@ const preview = {
     if (cmd === "set_pinned") (this.pinned = args.pinned), this.emit();
     if (cmd === "set_compact") (this.compact = args.compact), this.emit();
     if (cmd === "set_vibe") this.vibe = args.on;
+    if (cmd === "dismiss_notice") (this.notice = false), this.emit();
+    if (cmd === "set_detection") {
+      if (args.mode === "audd" && !args.auddToken && !this.auddKey) return Promise.reject("Add your AudD API key first.");
+      this.detection = args.mode;
+      this.auddKey = this.auddKey || !!args.auddToken;
+      this.notice = false;
+      this.emit();
+    }
     return Promise.resolve();
   },
   start(cb) {
@@ -78,6 +98,8 @@ const preview = {
     this.forceCompact = q.get("compact") === "1";
     this.at = Number(q.get("at") || 20);
     this.compact = this.mode === "compact" || this.forceCompact;
+    this.detection = q.get("detection") || "media-session";
+    this.notice = q.has("notice");
     this.cb = cb;
     this.emit();
     return () => {};
@@ -94,6 +116,7 @@ const preview = {
     return () => clearInterval(id);
   },
   emit() {
+    const q = new URLSearchParams(location.search);
     const m = this.mode;
     const synced = ["synced", "paused", "compact", "problem"].includes(m);
     const still = m === "paused" || new URLSearchParams(location.search).has("paused");
@@ -122,7 +145,10 @@ const preview = {
       pinned: !!this.pinned,
       compact: !!this.compact,
       palette: { colors: ["#e0566f", "#7d3a8c", "#f0a35e"], light: false },
-      platform: navigator.userAgent.includes("Mac") ? "macos" : "windows",
+      platform: q.get("platform") || (navigator.userAgent.includes("Mac") ? "macos" : "windows"),
+      detection: this.detection,
+      optInNotice: !!this.notice,
+      auddKey: !!this.auddKey,
     });
   },
 };

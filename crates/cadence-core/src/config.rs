@@ -15,11 +15,43 @@ pub struct Settings {
     /// A file without it is from 0.1.0, hence the field-level default of 0.
     #[serde(default)]
     pub version: u32,
+    pub detection: DetectionSettings,
     pub audio: AudioSettings,
     pub recognition: RecognitionSettings,
     pub lyrics: LyricsSettings,
     pub sync: SyncSettings,
     pub window: WindowSettings,
+}
+
+/// How Cadence finds out what is playing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DetectionMode {
+    /// Only what the OS media session reports. No audio is captured and no
+    /// recognition service is called.
+    #[default]
+    MediaSession,
+    /// Also listen, and identify songs with Shazam (SongRec's unofficial
+    /// API), then AudD if it is enabled with a key.
+    Shazam,
+    /// Also listen, and identify songs with AudD using the user's own key.
+    Audd,
+}
+
+impl DetectionMode {
+    /// True when this mode captures audio and sends it for recognition.
+    pub fn listens(self) -> bool {
+        self != DetectionMode::MediaSession
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DetectionSettings {
+    pub mode: DetectionMode,
+    /// Show the one-time "listening is now opt-in" notice. Set for people
+    /// upgrading from a version that listened by default.
+    pub opt_in_notice: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,12 +185,13 @@ impl Default for SyncSettings {
     }
 }
 
-const CURRENT_VERSION: u32 = 3;
+const CURRENT_VERSION: u32 = 4;
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             version: CURRENT_VERSION,
+            detection: DetectionSettings::default(),
             audio: AudioSettings::default(),
             recognition: RecognitionSettings::default(),
             lyrics: LyricsSettings::default(),
@@ -214,7 +247,24 @@ impl Settings {
             // 0.1.1–0.1.3 re-checked every 20 s; audio-only switching needs 10.
             self.sync.recheck_secs = 10;
         }
+        if self.version < 4 {
+            // Up to 0.1.8 Cadence always listened. Listening is opt-in now:
+            // start these users on the media session and tell them once.
+            self.detection.mode = DetectionMode::MediaSession;
+            self.detection.opt_in_notice = true;
+        }
         self.version = CURRENT_VERSION;
+    }
+
+    /// Like [`Settings::load`], but someone who used an older version without
+    /// ever writing a settings file (`used_before`: its cache exists) also gets
+    /// the opt-in notice. A fresh install gets the defaults and no notice.
+    pub fn load_at_startup(path: &std::path::Path, used_before: bool) -> Settings {
+        let mut s = Settings::load(path);
+        if !path.exists() && used_before {
+            s.detection.opt_in_notice = true;
+        }
+        s
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -238,6 +288,55 @@ mod tests {
         assert!(s.recognition.shazam.enabled);
         assert!(!s.recognition.audd.enabled, "AudD must be off by default");
         assert_eq!(s.lyrics.order, ["lrclib"]);
+    }
+
+    #[test]
+    fn new_installs_only_read_the_media_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings::load_at_startup(&dir.path().join("settings.toml"), false);
+        assert_eq!(s.detection.mode, DetectionMode::MediaSession);
+        assert!(!s.detection.mode.listens());
+        assert!(!s.detection.opt_in_notice, "nothing changed for a new user");
+    }
+
+    #[test]
+    fn upgrading_users_stop_listening_and_get_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        // A 0.1.8 file: version 3, no [detection] section.
+        std::fs::write(&p, "version = 3\n[sync]\nnudge_ms = 100\n").unwrap();
+        let mut s = Settings::load_at_startup(&p, true);
+        assert_eq!(s.detection.mode, DetectionMode::MediaSession);
+        assert!(s.detection.opt_in_notice);
+        assert_eq!(s.sync.nudge_ms, 100);
+        // Dismissing it and choosing to listen sticks.
+        s.detection.opt_in_notice = false;
+        s.detection.mode = DetectionMode::Shazam;
+        s.save(&p).unwrap();
+        let s = Settings::load_at_startup(&p, true);
+        assert_eq!(s.detection.mode, DetectionMode::Shazam);
+        assert!(!s.detection.opt_in_notice);
+    }
+
+    #[test]
+    fn users_without_a_settings_file_also_get_the_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings::load_at_startup(&dir.path().join("settings.toml"), true);
+        assert_eq!(s.detection.mode, DetectionMode::MediaSession);
+        assert!(s.detection.opt_in_notice);
+    }
+
+    #[test]
+    fn modes_are_stored_as_readable_words() {
+        let mut s = Settings::default();
+        s.detection.mode = DetectionMode::MediaSession;
+        assert!(
+            toml::to_string(&s)
+                .unwrap()
+                .contains("mode = \"media-session\"")
+        );
+        let s: Settings = toml::from_str("version = 4\n[detection]\nmode = \"audd\"").unwrap();
+        assert_eq!(s.detection.mode, DetectionMode::Audd);
     }
 
     #[test]
