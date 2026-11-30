@@ -15,7 +15,7 @@ pub mod provider;
 pub mod resample;
 pub mod types;
 
-pub use audio::{AudioClip, AudioSource, Ring, SAMPLE_RATE};
+pub use audio::{AudioClip, AudioSource, NoAudio, Ring, SAMPLE_RATE};
 pub use lrc::{LyricLine, Lyrics};
 pub use provider::{LyricsProvider, ProviderError, Recognizer};
 pub use types::{Recognition, Track};

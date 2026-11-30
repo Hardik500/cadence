@@ -93,6 +93,16 @@ pub trait AudioSource: Send + Sync {
     }
 }
 
+/// The source used when Cadence doesn't listen (media-session mode): nothing
+/// is captured, so there is never audio to hand to a recognizer.
+pub struct NoAudio;
+
+impl AudioSource for NoAudio {
+    fn latest(&self, _secs: f64) -> Option<AudioClip> {
+        None
+    }
+}
+
 /// A thread-safe ring buffer of 16 kHz samples. Capture backends push into it
 /// from their audio callback; the engine reads from it.
 pub struct Ring {

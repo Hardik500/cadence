@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cadence_core::config::{AudioInput, Settings};
+use cadence_core::config::{AudioInput, DetectionMode, Settings};
 use cadence_core::engine::{Command, Engine, EngineConfig, LyricsService, Phase, Snapshot};
 use cadence_core::provider::{LyricsChain, RecognizerChain};
 use cadence_core::{AudioClip, AudioSource, LyricsProvider, Recognizer, SAMPLE_RATE, Track};
@@ -563,7 +563,9 @@ async fn sync_test(
             silent_until: None,
         }),
     });
-    let settings = Settings::default();
+    let mut settings = Settings::default();
+    // A recognition test tool: it always listens.
+    settings.detection.mode = DetectionMode::Shazam;
     let cfg = EngineConfig {
         lead: 0.0,
         output_latency: 0.0,
@@ -723,11 +725,15 @@ fn initial() -> Snapshot {
 }
 
 async fn listen(mic: bool) -> Result<(), String> {
-    let settings = Settings::load(
+    let mut settings = Settings::load(
         &cadence_core::config::Paths::system()
             .ok_or("no config dir")?
             .config_file,
     );
+    // `listen` is the by-ear tool, whatever the app's detection mode is.
+    if !settings.detection.mode.listens() {
+        settings.detection.mode = DetectionMode::Shazam;
+    }
     let input = if mic {
         AudioInput::Microphone
     } else {

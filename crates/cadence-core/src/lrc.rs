@@ -27,6 +27,20 @@ impl Lyrics {
         !self.synced.is_empty()
     }
 
+    /// Show these lyrics untimed: keep (or build) the plain text, drop the timings.
+    pub fn drop_timings(&mut self) {
+        if self.plain.is_none() && self.is_synced() {
+            self.plain = Some(
+                self.synced
+                    .iter()
+                    .map(|x| x.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+        self.synced.clear();
+    }
+
     /// Index of the line being sung at `pos` seconds, if any has started.
     pub fn line_at(&self, pos: f64) -> Option<usize> {
         line_at(&self.synced, pos)

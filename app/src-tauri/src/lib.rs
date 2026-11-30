@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use cadence_audio::Capture;
 use cadence_core::cache::LyricsCache;
-use cadence_core::config::{AudioInput, Paths, Settings};
+use cadence_core::config::{AudioInput, DetectionMode, Paths, Settings};
 use cadence_core::engine::{Command, Engine, EngineConfig, LyricsService, MediaHint, Snapshot};
-use cadence_core::{AudioSource, Ring};
+use cadence_core::{AudioSource, NoAudio, Ring};
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -44,6 +44,21 @@ struct TrayChecks {
     compact: CheckMenuItem<tauri::Wry>,
 }
 
+impl TrayChecks {
+    /// The input choices only mean something while Cadence listens.
+    fn show_input(&self, s: &Settings) {
+        let listens = s.detection.mode.listens();
+        let _ = self.system.set_enabled(listens);
+        let _ = self.mic.set_enabled(listens);
+        let _ = self
+            .system
+            .set_checked(listens && s.audio.input == AudioInput::System);
+        let _ = self
+            .mic
+            .set_checked(listens && s.audio.input == AudioInput::Microphone);
+    }
+}
+
 /// Everything the window draws, sent whenever it changes.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +70,11 @@ struct UiState {
     compact: bool,
     palette: Option<palette::Palette>,
     platform: &'static str,
+    detection: DetectionMode,
+    /// Show the one-time "listening is now opt-in" notice.
+    opt_in_notice: bool,
+    /// Whether an AudD key is saved (the key itself stays on the Rust side).
+    audd_key: bool,
 }
 
 impl AppState {
@@ -67,6 +87,9 @@ impl AppState {
             compact: s.window.compact,
             palette: self.palette.lock().unwrap().clone(),
             platform: std::env::consts::OS,
+            detection: s.detection.mode,
+            opt_in_notice: s.detection.opt_in_notice,
+            audd_key: !s.recognition.audd.api_token.trim().is_empty(),
         }
     }
 
@@ -94,9 +117,17 @@ fn bluetooth_latency_for(input: AudioInput, s: &Settings) -> f64 {
     }
 }
 
-/// Start capture; on failure the engine still runs on an empty source and
+/// Start capture if the detection mode listens; otherwise no stream is
+/// opened at all. On failure the engine still runs on an empty source and
 /// the UI shows the problem.
-fn start_capture(input: AudioInput) -> (Option<Capture>, Arc<dyn AudioSource>) {
+fn start_capture(
+    mode: DetectionMode,
+    input: AudioInput,
+) -> (Option<Capture>, Arc<dyn AudioSource>) {
+    if !mode.listens() {
+        log::info!("song detection: media session only; no audio capture");
+        return (None, Arc::new(NoAudio));
+    }
     match Capture::start(input) {
         Ok(c) => {
             let s = c.source();
@@ -193,6 +224,25 @@ async fn set_input(
     apply_input(&app, state.inner().clone(), input).await
 }
 
+/// Change how songs are detected. `audd_token`, when given, replaces the
+/// saved AudD key.
+#[tauri::command]
+async fn set_detection(
+    mode: DetectionMode,
+    audd_token: Option<String>,
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    apply_detection(&app, state.inner().clone(), mode, audd_token).await
+}
+
+#[tauri::command]
+fn dismiss_notice(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    state.settings.lock().unwrap().detection.opt_in_notice = false;
+    state.save();
+    push(&app, &state);
+}
+
 #[tauri::command]
 fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
@@ -251,15 +301,57 @@ async fn apply_input(
     state: Arc<AppState>,
     input: AudioInput,
 ) -> Result<(), String> {
-    let (latency, bluetooth) = {
+    state.settings.lock().unwrap().audio.input = input;
+    state.save();
+    restart_source(app, state).await
+}
+
+async fn apply_detection(
+    app: &AppHandle,
+    state: Arc<AppState>,
+    mode: DetectionMode,
+    audd_token: Option<String>,
+) -> Result<(), String> {
+    let chain = {
         let mut s = state.settings.lock().unwrap();
-        s.audio.input = input;
-        (latency_for(input, &s), bluetooth_latency_for(input, &s))
+        if let Some(t) = audd_token {
+            s.recognition.audd.api_token = t.trim().to_string();
+        }
+        if mode == DetectionMode::Audd && s.recognition.audd.api_token.is_empty() {
+            return Err("Add your AudD API key first.".into());
+        }
+        s.detection.mode = mode;
+        s.detection.opt_in_notice = false;
+        cadence_providers::recognizers(&s)
     };
     state.save();
+    log::info!("song detection set to {mode:?}");
+    // Recognizers first: once they're gone the engine stops reading audio,
+    // before the new source (or none) arrives.
+    state
+        .cmd
+        .send(Command::SetRecognizers(chain))
+        .await
+        .map_err(|e| e.to_string())?;
+    restart_source(app, state).await
+}
+
+/// Reopen capture for the current mode and input (or close it, when the mode
+/// doesn't listen) and hand the result to the engine.
+async fn restart_source(app: &AppHandle, state: Arc<AppState>) -> Result<(), String> {
+    let (mode, input, latency, bluetooth) = {
+        let s = state.settings.lock().unwrap();
+        let input = s.audio.input;
+        (
+            s.detection.mode,
+            input,
+            latency_for(input, &s),
+            bluetooth_latency_for(input, &s),
+        )
+    };
     // Stop the old stream before opening the new one.
     drop(state.capture.lock().unwrap().take());
-    let (cap, src) = tauri::async_runtime::spawn_blocking(move || start_capture(input))
+    let (cap, src) = tauri::async_runtime::spawn_blocking(move || start_capture(mode, input))
         .await
         .map_err(|e| e.to_string())?;
     *state.capture.lock().unwrap() = cap;
@@ -269,11 +361,20 @@ async fn apply_input(
         .await
         .map_err(|e| e.to_string())?;
     if let Some(m) = state.menu.lock().unwrap().as_ref() {
-        let _ = m.system.set_checked(input == AudioInput::System);
-        let _ = m.mic.set_checked(input == AudioInput::Microphone);
+        m.show_input(&state.settings.lock().unwrap());
     }
     push(app, &state);
     Ok(())
+}
+
+/// Show the window with the song-detection settings open.
+fn open_settings(app: &AppHandle) {
+    if let Some(w) = window(app) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    let _ = app.emit("cadence://open-settings", ());
 }
 
 fn push(app: &AppHandle, state: &AppState) {
@@ -333,6 +434,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
         s.window.compact,
         None::<&str>,
     )?;
+    let detection = MenuItem::with_id(app, "detection", "Song Detection…", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Open Settings File…", true, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "Show Log File…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Cadence", true, None::<&str>)?;
@@ -348,17 +450,20 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
             &pin,
             &compact,
             &sep()?,
+            &detection,
             &settings,
             &logs,
             &quit,
         ],
     )?;
-    *state.menu.lock().unwrap() = Some(TrayChecks {
+    let checks = TrayChecks {
         system,
         mic,
         pin,
         compact,
-    });
+    };
+    checks.show_input(&s);
+    *state.menu.lock().unwrap() = Some(checks);
 
     let st = state.clone();
     TrayIconBuilder::with_id("main")
@@ -371,6 +476,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
             let st = st.clone();
             match e.id().as_ref() {
                 "toggle" => toggle_window(app),
+                "detection" => open_settings(app),
                 "src-system" | "src-mic" => {
                     let input = if e.id().as_ref() == "src-mic" {
                         AudioInput::Microphone
@@ -522,15 +628,16 @@ pub fn run() {
         )
         .setup(|app| {
             let paths = Paths::system();
+            // The lyrics cache only exists if an earlier version ran here.
             let settings = paths
                 .as_ref()
-                .map(|p| Settings::load(&p.config_file))
+                .map(|p| Settings::load_at_startup(&p.config_file, p.cache_dir.exists()))
                 .unwrap_or_default();
             let cache = paths
                 .as_ref()
                 .map(|p| LyricsCache::new(p.cache_dir.clone()));
 
-            let (capture, source) = start_capture(settings.audio.input);
+            let (capture, source) = start_capture(settings.detection.mode, settings.audio.input);
             let cfg = EngineConfig {
                 lead: settings.sync.lead_ms as f64 / 1000.0,
                 output_latency: latency_for(settings.audio.input, &settings),
@@ -649,6 +756,8 @@ pub fn run() {
             set_compact,
             set_input,
             set_vibe,
+            set_detection,
+            dismiss_notice,
             open_privacy_settings
         ])
         .run(tauri::generate_context!())

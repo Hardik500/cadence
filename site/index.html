@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cadence: time-synced lyrics for whatever your computer is playing</title>
+  <meta name="description" content="A free desktop app that shows time-synced lyrics for Spotify, YouTube and most music players. No accounts, no telemetry. Windows, macOS and Linux.">
+  <meta name="theme-color" content="#1a0f1e">
+  <meta property="og:title" content="Cadence">
+  <meta property="og:description" content="Time-synced lyrics for whatever your computer is playing.">
+  <meta property="og:image" content="media/demo-poster.webp">
+  <link rel="icon" href="favicon.png">
+  <link rel="preload" href="fonts/schibsted.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/atkinson-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/atkinson-700.woff2" as="font" type="font/woff2" crossorigin>
+  <style>
+    /* Registered so the song colours cross-fade instead of snapping. */
+    @property --f1 { syntax: "<color>"; inherits: true; initial-value: #b9506e; }
+    @property --f2 { syntax: "<color>"; inherits: true; initial-value: #3d1a47; }
+    @property --f3 { syntax: "<color>"; inherits: true; initial-value: #d08a5c; }
+    @font-face { font-family: "Schibsted Grotesk"; src: url(fonts/schibsted.woff2) format("woff2"); font-weight: 400 900; font-display: optional; }
+    @font-face { font-family: "Atkinson Hyperlegible"; src: url(fonts/atkinson-400.woff2) format("woff2"); font-weight: 400; font-display: optional; }
+    @font-face { font-family: "Atkinson Hyperlegible"; src: url(fonts/atkinson-700.woff2) format("woff2"); font-weight: 700; font-display: optional; }
+    :root {
+      --plum: #3d1a47;
+      --wine: #8e2c48;
+      --rose: #b9506e;
+      --amber: #d08a5c;
+      --ink: #fbf4f1;
+      --ink-2: rgba(251, 244, 241, 0.74);
+      --ink-3: rgba(251, 244, 241, 0.5);
+      --night: #1a0f1e;
+      --line: rgba(251, 244, 241, 0.12);
+      /* The hero's field; the script swaps these per song. */
+      --f1: #b9506e;
+      --f2: #3d1a47;
+      --f3: #d08a5c;
+      --display: "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
+      --body: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html { background: var(--night); scroll-behavior: smooth; transition: --f1 6s cubic-bezier(0.4, 0, 0.2, 1), --f2 6s cubic-bezier(0.4, 0, 0.2, 1), --f3 6s cubic-bezier(0.4, 0, 0.2, 1); }
+    /* The rest of the page keeps a faint tint of the song that's playing. */
+    body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+      background: radial-gradient(55% 45% at 88% 18%, color-mix(in oklab, var(--f1) 13%, transparent), transparent 70%),
+                  radial-gradient(50% 40% at 6% 92%, color-mix(in oklab, var(--f3) 8%, transparent), transparent 70%); }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+    body { margin: 0; font-family: var(--body); font-size: 17px; line-height: 1.55; color: var(--ink); -webkit-font-smoothing: antialiased; }
+    a { color: inherit; text-underline-offset: 3px; }
+    :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; border-radius: 8px; }
+    .wrap { width: min(1200px, 100% - 48px); margin-inline: auto; }
+    h2 { font-family: var(--display); font-weight: 800; font-size: clamp(30px, 4vw, 46px); line-height: 1.05; letter-spacing: -0.02em; margin: 0 0 14px; }
+    .lede { margin: 0; max-width: 46ch; color: var(--ink-2); font-size: 18px; }
+
+    /* ---------- Hero: the app, playing ---------- */
+    .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden; isolation: isolate; background: var(--plum); }
+    .field { position: absolute; inset: -25%; z-index: -2; filter: blur(80px) saturate(1.15); }
+    .field i { position: absolute; border-radius: 50%; }
+    .field i:nth-child(1) { background: var(--f1); width: 70%; height: 80%; left: -5%; top: -5%; animation: d1 34s ease-in-out infinite alternate; }
+    .field i:nth-child(2) { background: var(--f2); width: 75%; height: 85%; right: -10%; bottom: -10%; animation: d2 42s ease-in-out infinite alternate; }
+    .field i:nth-child(3) { background: var(--f3); width: 45%; height: 50%; left: 35%; top: 30%; opacity: 0.5; animation: d3 50s ease-in-out infinite alternate; }
+    @keyframes d1 { to { transform: translate(14%, 10%) scale(1.08); } }
+    @keyframes d2 { to { transform: translate(-12%, -8%) scale(0.92); } }
+    @keyframes d3 { to { transform: translate(-22%, 14%) scale(1.15); } }
+    /* Keeps white text readable on any of the songs' colours, and fades into the page. */
+    .bubbles { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
+    .hero > .wrap { position: relative; z-index: 1; }
+    .hero.over-bubble { cursor: pointer; }
+    .col li.vibe { font-size: calc(var(--ls) * 0.62); font-weight: 600; letter-spacing: -0.01em; }
+    .hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(26, 15, 30, 0.28) 0%, rgba(26, 15, 30, 0.38) 60%, var(--night) 100%); }
+
+    .top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+    .mark { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 800; font-size: 20px; text-decoration: none; min-height: 44px; }
+    .mark img { width: 30px; height: 30px; border-radius: 8px; }
+    .top a.gh { display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; color: var(--ink-2); text-decoration: none; font-weight: 700; }
+    .top a.gh:hover { color: var(--ink); }
+
+    .player { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 2vh 0 4vh; }
+    .now { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; min-height: 44px; }
+    .cover { width: 44px; height: 44px; border-radius: 8px; flex: none; background: linear-gradient(135deg, var(--f1), var(--f3)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
+    .now b { display: block; font-size: 15px; line-height: 1.3; }
+    .now span { display: block; font-size: 14px; color: var(--ink-2); line-height: 1.3; }
+    .now > div { transition: opacity 0.5s ease; }
+    .now.swap > div { opacity: 0; }
+
+    /* Five lines' worth of window; the column slides so the active line sits second. */
+    .lyrics { position: relative; height: calc(var(--ls) * 5.4); overflow: hidden; --ls: clamp(32px, 4.5vw, 72px);
+      -webkit-mask: linear-gradient(180deg, transparent 0, #000 16%, #000 78%, transparent 100%); mask: linear-gradient(180deg, transparent 0, #000 16%, #000 78%, transparent 100%); }
+    .col { margin: 0; padding: 0; list-style: none; transition: transform 0.8s cubic-bezier(0.22, 0.8, 0.24, 1), opacity 0.5s ease; will-change: transform; }
+    .col.swap { opacity: 0; }
+    .col li { font-family: var(--display); font-weight: 800; font-size: var(--ls); line-height: 1.04; letter-spacing: -0.025em; max-width: 18ch; padding-bottom: 0.2em;
+      color: var(--ink); opacity: 0.3; transform: scale(0.86); transform-origin: 0 50%; transition: opacity 0.6s ease, transform 0.8s cubic-bezier(0.22, 0.8, 0.24, 1); }
+    .col li.on { opacity: 1; transform: none; }
+    .col li.past { opacity: 0.18; }
+
+    .pitch { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 20px 48px; padding: 8px 0 52px; }
+    .cta { min-height: 84px; align-content: center; }
+    .pitch h1 { margin: 0; font-family: var(--body); font-weight: 700; font-size: clamp(19px, 1.7vw, 23px); line-height: 1.4; max-width: 30ch; color: var(--ink); }
+    .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
+    .btn { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 26px; border-radius: 999px; background: var(--ink); color: #2a1230; font-weight: 700; font-size: 17px; text-decoration: none; box-shadow: 0 10px 30px rgba(26, 15, 30, 0.35); transition: transform 0.15s ease, box-shadow 0.15s ease; }
+    .btn:hover { transform: translateY(-1px); box-shadow: 0 14px 36px rgba(26, 15, 30, 0.45); }
+    .btn svg { width: 18px; height: 18px; flex: none; }
+    .quiet { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink-2); font-size: 16px; }
+    .quiet:hover { color: var(--ink); }
+    .version { display: block; width: 100%; font-size: 14px; color: var(--ink-3); }
+
+    /* ---------- Sections ---------- */
+    section { padding: clamp(64px, 9vw, 120px) 0 0; }
+
+    .demo-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px 40px; margin-bottom: 36px; }
+    .window { position: relative; border-radius: 16px; overflow: hidden; background: #120a15; aspect-ratio: 16 / 9; box-shadow: 0 40px 100px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--line); }
+    .window video, .window img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .watch { margin-top: 14px; font-size: 15px; color: var(--ink-3); }
+    .watch a { color: var(--ink-2); }
+    .shots { display: grid; grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr); gap: 32px 56px; margin-top: 48px; align-items: start; }
+    .side { display: flex; flex-direction: column; gap: 36px; padding-top: 8px; }
+    .keys { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+    .keys li { display: grid; grid-template-columns: 9.5em 1fr; gap: 16px; padding: 16px 0; border-bottom: 1px solid var(--line); color: var(--ink-2); }
+    .keys li > span { color: var(--ink); font-weight: 700; }
+    kbd { display: inline-block; min-width: 1.9em; padding: 1px 7px; border-radius: 6px; background: rgba(251, 244, 241, 0.1); box-shadow: inset 0 -1px 0 rgba(251, 244, 241, 0.15); font-family: var(--body); font-size: 14px; font-weight: 700; text-align: center; color: var(--ink); }
+    .shots figure { margin: 0; }
+    .shots img { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), 0 0 0 1px var(--line); }
+    .shots figcaption { margin-top: 10px; font-size: 15px; color: var(--ink-2); }
+
+    .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin: 40px 0 0; padding: 0; list-style: none; counter-reset: step; border-top: 1px solid var(--line); }
+    .steps li { counter-increment: step; padding: 26px 28px 0 0; }
+    .steps li + li { padding-left: 28px; border-left: 1px solid var(--line); }
+    .steps li::before { content: counter(step); display: block; font-family: var(--display); font-weight: 800; font-size: 44px; line-height: 1; color: var(--rose); margin-bottom: 14px; }
+    .steps h3 { margin: 0 0 6px; font-family: var(--display); font-weight: 800; font-size: 22px; letter-spacing: -0.01em; }
+    .steps p { margin: 0; color: var(--ink-2); }
+
+    .modes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 32px 56px; align-items: start; margin-top: 36px; }
+    .seg { display: flex; flex-direction: column; gap: 6px; padding: 6px; border-radius: 18px; background: rgba(251, 244, 241, 0.06); border: 0; margin: 0; }
+    .seg legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .seg label { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; padding: 10px 18px; border-radius: 13px; cursor: pointer; font-weight: 700; font-size: 17px; color: var(--ink-2); }
+    .seg label:hover { color: var(--ink); background: rgba(251, 244, 241, 0.05); }
+    .seg input { position: absolute; opacity: 0; pointer-events: none; }
+    .seg label:has(input:checked) { background: var(--ink); color: #2a1230; }
+    .seg label:has(input:focus-visible) { outline: 3px solid var(--ink); outline-offset: 3px; }
+    .seg small { font-weight: 400; font-size: 14px; opacity: 0.8; }
+    .panel { min-height: 300px; }
+    .panel h3 { margin: 0 0 8px; font-family: var(--display); font-weight: 800; font-size: 26px; letter-spacing: -0.01em; }
+    .panel > p { margin: 0 0 22px; color: var(--ink-2); max-width: 52ch; }
+    .panel dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 12px 22px; padding-top: 20px; border-top: 1px solid var(--line); }
+    .panel dt { color: var(--ink-3); font-size: 15px; padding-top: 1px; }
+    .panel dd { margin: 0; }
+    .panel .warn { margin-top: 20px; padding: 14px 18px; border-left: 3px solid var(--amber); background: rgba(208, 138, 92, 0.1); border-radius: 0 10px 10px 0; color: var(--ink); font-size: 16px; }
+
+    .faq { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 32px 56px; align-items: start; }
+    .faq .lede + .lede { margin-top: 14px; }
+    details { border-bottom: 1px solid var(--line); }
+    details:first-of-type { border-top: 1px solid var(--line); }
+    summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 64px; padding: 14px 0; cursor: pointer; list-style: none; font-family: var(--display); font-weight: 600; font-size: 20px; letter-spacing: -0.005em; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: ""; flex: none; width: 12px; height: 12px; border-right: 2px solid var(--ink-3); border-bottom: 2px solid var(--ink-3); transform: rotate(45deg) translate(-3px, -3px); transition: transform 0.2s ease; }
+    details[open] summary::after { transform: rotate(225deg) translate(-3px, -3px); }
+    details p { margin: 0 0 20px; color: var(--ink-2); max-width: 60ch; }
+
+    footer { margin-top: clamp(72px, 10vw, 128px); padding: 36px 0 48px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 15px; }
+    footer .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 32px; }
+    footer a { color: var(--ink-2); display: inline-block; padding: 6px 0; }
+    footer nav { display: flex; flex-wrap: wrap; gap: 0 22px; }
+    footer .legal { margin: 18px 0 0; max-width: 80ch; }
+
+    @media (min-width: 901px) { .col li { max-width: none; white-space: nowrap; } }
+    @media (max-width: 900px) {
+      .pitch { grid-template-columns: 1fr; }
+      .shots { grid-template-columns: 1fr; }
+      .shots .tall { max-width: 420px; }
+      .steps { grid-template-columns: 1fr; }
+      .steps li, .steps li + li { padding: 24px 0; border-left: 0; }
+      .steps li::before { font-size: 30px; margin-bottom: 8px; }
+      .steps li + li { border-top: 1px solid var(--line); }
+      .modes, .faq { grid-template-columns: 1fr; }
+      .panel { min-height: 0; }
+    }
+    @media (max-width: 560px) {
+      .wrap { width: calc(100% - 36px); }
+      .lyrics { height: calc(var(--ls) * 8.4); --ls: clamp(30px, 8.6vw, 40px); }
+      .now { margin-bottom: 14px; }
+      .pitch { padding-bottom: 40px; }
+      .cta, .btn { width: 100%; }
+      .btn { justify-content: center; }
+      .panel dl { grid-template-columns: 1fr; gap: 4px; }
+      .panel dd + dt { margin-top: 10px; }
+      .keys li { grid-template-columns: 1fr; gap: 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .field i { animation: none !important; } /* beats the :nth-child rules */
+      .col, .col li { transition: none; }
+      html { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="field" aria-hidden="true"><i></i><i></i><i></i></div>
+    <canvas class="bubbles" id="bubbles" aria-hidden="true"></canvas>
+    <div class="wrap top">
+      <a class="mark" href="./"><img src="icon.png" alt="" width="30" height="30">Cadence</a>
+      <a class="gh" href="https://github.com/Hardik500/cadence">GitHub</a>
+    </div>
+
+    <div class="wrap player">
+      <div class="now" id="now" aria-hidden="true">
+        <div class="cover"></div>
+        <div><b id="now-title">The Quiet Hours of a Very Long Evening</b><span id="now-artist">Paper Lanterns</span></div>
+      </div>
+      <!-- Decorative: a made-up song scrolling the way Cadence scrolls real lyrics. -->
+      <div class="lyrics" aria-hidden="true">
+        <ol class="col" id="col">
+          <li>Streetlights hum a borrowed tune</li>
+          <li class="on">I keep the window open</li>
+          <li>Counting cars like falling stars</li>
+          <li>Every one a promise broken</li>
+          <li>Hold the quiet, hold it close</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="wrap pitch">
+      <h1>Time-synced lyrics for whatever your computer is playing.</h1>
+      <div class="cta">
+        <a class="btn" id="download" href="https://github.com/Hardik500/cadence/releases/latest">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+          <span id="download-label">Download Cadence</span>
+        </a>
+        <a class="quiet" href="https://github.com/Hardik500/cadence/releases/latest">Other platforms</a>
+        <span class="version" id="version">Free and open source, for Windows, macOS and Linux.</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="wrap" id="demo">
+      <div class="demo-head">
+        <div>
+          <h2>See it on your desktop</h2>
+          <p class="lede">A small window that follows your player: it finds the song, scrolls each line as it's sung, and keeps up when you pause, seek or skip.</p>
+        </div>
+      </div>
+      <div class="window">
+        <video id="video" muted loop playsinline preload="none" poster="media/demo-poster.webp" aria-label="Cadence following a song: lyrics scroll in time, the timing is nudged, the window goes compact and follows a song change">
+          <source src="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.mp4" type="video/mp4">
+        </video>
+      </div>
+      <p class="watch">The song in the video is made up. <a href="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.mp4">Watch with sound</a>.</p>
+      <div class="shots">
+        <figure class="tall">
+          <img src="media/lyrics.webp" width="660" height="960" loading="lazy" alt="Cadence showing time-synced lyrics, the current line highlighted">
+          <figcaption>The line being sung is lit; the colours come from the album cover.</figcaption>
+        </figure>
+        <div class="side">
+          <figure>
+            <img src="media/compact.webp" width="920" height="264" loading="lazy" alt="Cadence in compact mode showing the current and next line">
+            <figcaption>Compact mode: two lines that stay on top while you work.</figcaption>
+          </figure>
+          <ul class="keys">
+            <li><span><kbd>[</kbd> <kbd>]</kbd></span>Lyrics a little early or late? Shift them 50 ms. Cadence remembers.</li>
+            <li><span><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>L</kbd></span>Show or hide the window from anywhere.</li>
+            <li><span>Keep on top</span>Pin it over your browser or game.</li>
+            <li><span>No lyrics?</span>A calm visual in the song's colours instead.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap" id="how">
+      <h2>How it finds the song</h2>
+      <p class="lede">No sign-in to any music service. Cadence reads what your computer already knows.</p>
+      <ol class="steps">
+        <li><h3>Your player reports the track</h3><p>Spotify, browsers and most players tell the system what's playing and where they are in it. Cadence reads that.</p></li>
+        <li><h3>Cadence fetches the lyrics</h3><p>It looks the song up in LRCLIB, a free, open database of time-stamped lyrics, and picks the timing most uploads agree on.</p></li>
+        <li><h3>Lines scroll in time</h3><p>A local clock lights each line as it's sung and follows your pauses, seeks and skips straight away.</p></li>
+      </ol>
+    </section>
+
+    <section class="wrap" id="modes">
+      <h2>Song detection modes</h2>
+      <p class="lede">You choose how Cadence finds out what's playing. Change it any time in the app, under Song detection.</p>
+      <div class="modes">
+        <fieldset class="seg" id="seg">
+          <legend>Song detection mode</legend>
+          <label><span>Media session only</span><small>Default</small><input type="radio" name="mode" value="media" checked></label>
+          <label><span>Listen with SongRec</span><small>Unofficial Shazam</small><input type="radio" name="mode" value="shazam"></label>
+          <label><span>Listen with AudD</span><small>Your own key</small><input type="radio" name="mode" value="audd"></label>
+        </fieldset>
+        <div class="panel" id="panel" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="wrap faq" id="faq">
+      <div>
+        <h2>Privacy and questions</h2>
+        <p class="lede">No accounts, no telemetry, no ads. Cadence has no server of its own.</p>
+        <p class="lede">The song's title and artist go to LRCLIB to find lyrics. Audio is only used if you turn listening on, and recordings are never saved. Lyrics are cached on your computer. <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Read the full privacy notes</a>.</p>
+      </div>
+      <div>
+        <details>
+          <summary>Windows says "Windows protected your PC"</summary>
+          <p>Cadence isn't code-signed yet (a certificate costs money every year), so SmartScreen warns you the first time you open it. Click More info, then Run anyway. It only asks once. The installers are built from the public source code by GitHub Actions.</p>
+        </details>
+        <details>
+          <summary>Does it work on a Mac?</summary>
+          <p>Yes, with listening turned on. macOS doesn't let apps read what's playing, so on a Mac choose Listen with SongRec or Listen with AudD in Song detection, and allow System Audio Recording when asked.</p>
+        </details>
+        <details>
+          <summary>Is it free?</summary>
+          <p>Yes. Cadence is free and open source under the GPL-3.0 license, with no accounts or subscriptions. The only paid option is AudD, which you'd only use with your own AudD key.</p>
+        </details>
+        <details>
+          <summary>Where do the lyrics come from?</summary>
+          <p>From LRCLIB, a community-run database of time-stamped lyrics. Cadence fetches them when you play a song and never bundles or redistributes them. If a song has no lyrics there, Cadence shows a calm visual instead.</p>
+        </details>
+        <details>
+          <summary>Something's wrong, or I have an idea</summary>
+          <p><a href="https://github.com/Hardik500/cadence/issues/new/choose">Open an issue on GitHub</a>. For wrong lyrics or timing, include the song, your player and your detection mode.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <div class="row">
+      <span>Cadence is open source under <a href="https://github.com/Hardik500/cadence/blob/main/LICENSE">GPL-3.0-or-later</a>.</span>
+      <nav aria-label="Links">
+        <a href="https://github.com/Hardik500/cadence">GitHub</a>
+        <a href="https://github.com/Hardik500/cadence/releases">Releases</a>
+        <a href="https://github.com/Hardik500/cadence/issues">Issues</a>
+        <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Privacy</a>
+      </nav>
+    </div>
+    <p class="legal">Lyrics by <a href="https://lrclib.net">LRCLIB</a>. Song recognition adapted from <a href="https://github.com/marin-m/SongRec">SongRec</a> by Marin M. Cadence is not affiliated with or endorsed by Musixmatch, Shazam, Apple, Spotify or LRCLIB; lyrics belong to their respective owners. Songs and lyrics shown on this page are made up.</p>
+  </footer>
+
+  <script>
+    // ---- The hero: made-up songs, scrolled the way the app scrolls real ones.
+    var SONGS = [
+      { title: "The Quiet Hours of a Very Long Evening", artist: "Paper Lanterns", colors: ["#b9506e", "#3d1a47", "#d08a5c"],
+        lines: ["Streetlights hum a borrowed tune", "I keep the window open", "Counting cars like falling stars", "Every one a promise broken", "Hold the quiet, hold it close", "Till the morning finds us"] },
+      { title: "Glasshouse Weather", artist: "The Small Hours", colors: ["#2f7b80", "#3d1a47", "#c99a5a"],
+        lines: ["Rain on the glasshouse roof", "Every drop a little drum", "We were singing out of tune", "Waiting on the summer sun", "Turn it up and let it shake", "Let the whole street hear us"] },
+      { title: "Night Bus", artist: "Paper Lanterns", colors: ["#8e2c48", "#24122b", "#d0705c"],
+        lines: ["Paper lanterns, paper ghosts", "Drifting where the river winds us", "Last bus home and the city glows", "Every window keeps a secret", "Oh, the quiet hours", "Oh, the quiet hours"] }
+    ];
+    var col = document.getElementById("col"), now = document.getElementById("now");
+    var root = document.documentElement.style;
+    var still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var song = 0, line = 1, timer;
+
+    function paint(s) {
+      root.setProperty("--f1", s.colors[0]);
+      root.setProperty("--f2", s.colors[1]);
+      root.setProperty("--f3", s.colors[2]);
+      if (window.fieldFx) window.fieldFx.palette(s.colors);
+      document.getElementById("now-title").textContent = s.title;
+      document.getElementById("now-artist").textContent = s.artist;
+    }
+    function render(s) {
+      col.innerHTML = "";
+      s.lines.forEach(function (t) { var li = document.createElement("li"); li.textContent = t; col.appendChild(li); });
+    }
+    // The active line sits second in the window, so one past line shows above it.
+    function show(i) {
+      var items = col.children;
+      for (var k = 0; k < items.length; k++) {
+        items[k].className = k === i ? "on" : k < i ? "past" : "";
+      }
+      // Same spot every time: the active line's top at a fixed height in the
+      // window, so earlier lines fade out above it and later ones below.
+      var top = col.parentNode.clientHeight * (window.innerWidth < 561 ? 0.3 : 0.26);
+      col.style.transform = "translateY(" + (top - items[i].offsetTop) + "px)";
+    }
+    function step() {
+      var s = SONGS[song];
+      if (line < s.lines.length - 1) {
+        line++;
+        show(line);
+        timer = setTimeout(step, 2700);
+        return;
+      }
+      // End of the verse: the next song starts with an instrumental intro,
+      // like the app's "No words, just vibes." The colours cross-fade meanwhile.
+      col.classList.add("swap");
+      now.classList.add("swap");
+      timer = setTimeout(function () {
+        song = (song + 1) % SONGS.length;
+        line = 0;
+        paint(SONGS[song]);
+        col.innerHTML = '<li class="vibe on">No words, just vibes.</li>';
+        show(0);
+        col.classList.remove("swap");
+        now.classList.remove("swap");
+        if (window.fieldFx) window.fieldFx.burst(5);
+        timer = setTimeout(function () {
+          col.classList.add("swap");
+          timer = setTimeout(function () {
+            render(SONGS[song]);
+            show(0);
+            col.classList.remove("swap");
+            timer = setTimeout(step, 2700);
+          }, 600);
+        }, 4200);
+      }, 700);
+    }
+    render(SONGS[0]);
+    paint(SONGS[0]);
+    show(1);
+    if (!still) timer = setTimeout(step, 2700);
+    // Re-place the column when fonts load or the window is resized (lines rewrap).
+    var replace = function () { col.style.transition = "none"; show(line); col.offsetHeight; col.style.transition = ""; };
+    window.addEventListener("resize", replace);
+    if (document.fonts) document.fonts.ready.then(replace);
+    // Pause while the tab is hidden.
+    document.addEventListener("visibilitychange", function () {
+      if (still) return;
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(step, 1500);
+    });
+
+    // ---- Bubbles: soft orbs drifting up through the field, as in the app's
+    // instrumental screen. They lean away from the cursor; click one to pop it.
+    (function () {
+      var hero = document.querySelector(".hero"), cv = document.getElementById("bubbles");
+      var ctx = cv.getContext("2d");
+      if (!ctx) return;
+      var W = 0, H = 0, dpr = 1, list = [], pops = [], running = false, last = 0, raf = 0;
+      var mouse = { x: -1e4, y: -1e4 };
+      var small = window.innerWidth < 700, COUNT = small ? 9 : 16;
+      // The canvas follows the CSS colours, eased the same slow way.
+      var cur = [[185, 80, 110], [61, 26, 71], [208, 138, 92]], target = cur.map(function (c) { return c.slice(); });
+      function hex(h) { return [1, 3, 5].map(function (i) { return parseInt(h.substr(i, 2), 16); }); }
+      function setPalette(colors) { target = colors.map(hex); }
+
+      function make(fromBottom) {
+        var d = 0.35 + Math.random() * 0.65; // depth: near bubbles are bigger, brighter, faster
+        return {
+          x: Math.random() * W, y: fromBottom ? H + 80 * Math.random() + 40 : Math.random() * H,
+          r: (small ? 10 : 14) + d * d * (small ? 34 : 56), d: d,
+          vy: -(6 + 16 * d), sway: 8 + 22 * Math.random(), ph: Math.random() * 6.28, sp: 0.15 + Math.random() * 0.25,
+          c: Math.random() < 0.5 ? 0 : Math.random() < 0.6 ? 2 : 1, a: 0.13 + 0.22 * d, ox: 0, oy: 0, born: performance.now()
+        };
+      }
+      function resize() {
+        dpr = Math.min(1.5, window.devicePixelRatio || 1);
+        W = hero.clientWidth; H = hero.clientHeight;
+        cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      function rgba(c, a) { return "rgba(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + "," + a + ")"; }
+
+      function draw(t, dt) {
+        ctx.clearRect(0, 0, W, H);
+        var k = 1 - Math.exp(-dt / 1.8); // ~6 s to settle, like the CSS cross-fade
+        for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) cur[i][j] += (target[i][j] - cur[i][j]) * k;
+        for (var n = 0; n < list.length; n++) {
+          var b = list[n];
+          b.y += b.vy * dt;
+          var x = b.x + Math.sin(t / 1000 * b.sp + b.ph) * b.sway;
+          // Lean away from the cursor, then drift back.
+          var dx = x + b.ox - mouse.x, dy = b.y + b.oy - mouse.y, dist = Math.sqrt(dx * dx + dy * dy), reach = 150 + b.r;
+          if (dist < reach && dist > 0.1) { var push = (1 - dist / reach) * 70 * dt * b.d; b.ox += dx / dist * push; b.oy += dy / dist * push; }
+          b.ox *= 1 - 0.6 * dt; b.oy *= 1 - 0.6 * dt;
+          b.cx = x + b.ox; b.cy = b.y + b.oy;
+          if (b.cy < -b.r - 20) {
+            // Off the top: extras from a burst retire, the rest come back from below.
+            if (list.length > COUNT) { list.splice(n, 1); n--; } else list[n] = make(true);
+            continue;
+          }
+          var fade = Math.min(1, (t - b.born) / 1500); // new bubbles fade in
+          var g = ctx.createRadialGradient(b.cx - b.r * 0.18, b.cy - b.r * 0.22, b.r * 0.08, b.cx, b.cy, b.r);
+          var col = b.c === 1 ? [251, 244, 241] : cur[b.c];
+          // Densest in the middle, a touch lighter there, fading evenly to the edge.
+          var lite = [col[0] + (255 - col[0]) * 0.35, col[1] + (250 - col[1]) * 0.35, col[2] + (246 - col[2]) * 0.35];
+          g.addColorStop(0, rgba(lite, b.a * fade));
+          g.addColorStop(0.5, rgba(col, b.a * 0.65 * fade));
+          g.addColorStop(1, rgba(col, 0));
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(b.cx, b.cy, b.r, 0, 6.2832); ctx.fill();
+        }
+        // Pops: a soft ring and a word (or a note) that floats up and fades.
+        for (var p = pops.length - 1; p >= 0; p--) {
+          var o = pops[p], age = (t - o.t) / 1000;
+          if (age > 1.8) { pops.splice(p, 1); continue; }
+          var e = 1 - Math.pow(1 - Math.min(1, age / 0.9), 3);
+          ctx.strokeStyle = rgba([251, 244, 241], 0.45 * (1 - e));
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(o.x, o.y, o.r * (0.8 + e * 0.9), 0, 6.2832); ctx.stroke();
+          ctx.globalAlpha = Math.max(0, 1 - age / 1.8) * Math.min(1, age / 0.25);
+          ctx.fillStyle = "#fbf4f1";
+          ctx.font = (o.note ? "600 26px " : "700 20px ") + "'Schibsted Grotesk', system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(o.word, o.x, o.y - 18 - age * 26);
+          ctx.globalAlpha = 1;
+        }
+      }
+      function loop(now) {
+        var dt = Math.min(0.05, (now - (last || now)) / 1000);
+        last = now;
+        draw(now, dt);
+        raf = running ? requestAnimationFrame(loop) : 0;
+      }
+      function start() { if (!running && !still) { running = true; last = 0; raf = requestAnimationFrame(loop); } }
+      function stop() { running = false; cancelAnimationFrame(raf); raf = 0; }
+
+      function hit(x, y) {
+        for (var i = list.length - 1; i >= 0; i--) {
+          var b = list[i], dx = x - b.cx, dy = y - b.cy, r = Math.max(22, b.r * 0.8);
+          if (dx * dx + dy * dy < r * r && b.cy < H - 40) return i;
+        }
+        return -1;
+      }
+      function local(e) { var r = hero.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+      function interactive(e) { return !still && !(e.target.closest && e.target.closest("a, button")); }
+      hero.addEventListener("pointermove", function (e) {
+        var p = local(e); mouse.x = p.x; mouse.y = p.y;
+        hero.classList.toggle("over-bubble", interactive(e) && hit(p.x, p.y) >= 0);
+      });
+      hero.addEventListener("pointerleave", function () { mouse.x = mouse.y = -1e4; hero.classList.remove("over-bubble"); });
+      hero.addEventListener("pointerdown", function (e) {
+        if (!interactive(e)) return;
+        var p = local(e), i = hit(p.x, p.y);
+        if (i < 0) return;
+        var b = list[i], words = [];
+        [].forEach.call(col.children, function (li) {
+          li.textContent.split(/[\s,.]+/).forEach(function (w) { if (w.length > 3) words.push(w.toLowerCase()); });
+        });
+        var note = !words.length || Math.random() < 0.35;
+        pops.push({ x: b.cx, y: b.cy, r: b.r, t: performance.now(), note: note, word: note ? (Math.random() < 0.5 ? "♪" : "♫") : words[(Math.random() * words.length) | 0] });
+        list[i] = make(true);
+        hero.classList.remove("over-bubble");
+      });
+
+      resize();
+      for (var i = 0; i < COUNT; i++) list.push(make(false));
+      list.forEach(function (b) { b.born = -1e4; });
+      window.addEventListener("resize", function () { resize(); if (still) draw(0, 0); });
+      window.fieldFx = {
+        palette: setPalette,
+        list: list,
+        // A few extra bubbles rise at the start of an instrumental part.
+        burst: function (n) { for (var k = 0; k < n && list.length < COUNT + 8; k++) list.push(make(true)); }
+      };
+      if (still) { draw(0, 0); return; } // reduced motion: one still frame, no game
+      new IntersectionObserver(function (es) { es[0].isIntersecting && !document.hidden ? start() : stop(); }).observe(hero);
+      document.addEventListener("visibilitychange", function () { document.hidden ? stop() : start(); });
+    })();
+
+    // ---- Download button: the installer for this OS from the latest release.
+    (function () {
+      var ua = navigator.userAgent, plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      var os = /Win/i.test(plat + ua) ? "windows" : /Mac/i.test(plat + ua) && !/iPhone|iPad/.test(ua) ? "mac" : /Linux|X11/i.test(plat + ua) && !/Android/i.test(ua) ? "linux" : null;
+      if (!os) return;
+      var names = { windows: "Windows", mac: "macOS", linux: "Linux" };
+      var pick = {
+        windows: function (n) { return /x64-setup\.exe$/.test(n); },
+        mac: function (n) { return /universal\.dmg$/.test(n); },
+        linux: function (n) { return /\.AppImage$/.test(n); }
+      }[os];
+      var btn = document.getElementById("download");
+      document.getElementById("download-label").textContent = "Download for " + names[os];
+      fetch("https://api.github.com/repos/Hardik500/cadence/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel) return;
+          var a = (rel.assets || []).filter(function (x) { return pick(x.name); })[0];
+          if (!a) return;
+          btn.href = a.browser_download_url;
+          document.getElementById("version").textContent = "Version " + rel.tag_name.replace(/^v/, "") + " · " + Math.max(1, Math.round(a.size / 1e6)) + " MB · free and open source";
+        })
+        .catch(function () {});
+    })();
+
+    // ---- Demo video: load and play only once it's on screen.
+    (function () {
+      var v = document.getElementById("video");
+      var fallback = function () {
+        var img = document.createElement("img");
+        img.src = "https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.webp";
+        img.alt = v.getAttribute("aria-label");
+        img.width = 880; img.height = 495;
+        v.replaceWith(img);
+      };
+      v.addEventListener("error", fallback, true);
+      if (still) { v.controls = true; return; }
+      if (!("IntersectionObserver" in window)) { v.controls = true; return; }
+      new IntersectionObserver(function (es) {
+        es.forEach(function (e) {
+          if (e.isIntersecting) { v.preload = "auto"; var p = v.play(); if (p) p.catch(function () { v.controls = true; }); }
+          else if (!v.paused) v.pause();
+        });
+      }, { threshold: 0.35 }).observe(v);
+    })();
+
+    // ---- Detection modes: what each one sends, and where. Matches the app.
+    var MODES = {
+      media: {
+        name: "Media session only",
+        what: "Reads the song and position your player reports to the system. Nothing is recorded.",
+        rows: [["Audio", "Never captured"], ["LRCLIB", "The song's title and artist, to find lyrics"], ["Anywhere else", "Nothing"]],
+        note: "On a Mac this mode can't see what's playing, because macOS doesn't share it with apps. Use a listening mode there."
+      },
+      shazam: {
+        name: "Listen with SongRec (unofficial Shazam)",
+        what: "Also records a few seconds of what's playing, to identify songs your player doesn't report: a game, a video, or music in the room through the mic.",
+        rows: [["Shazam", "A short audio fingerprint, made on your computer"], ["Apple", "The matched song's id, to look up its length"], ["LRCLIB", "The song's title and artist, to find lyrics"]],
+        note: "Uses Shazam's servers through an unofficial API, the same way SongRec does. It may stop working at any time."
+      },
+      audd: {
+        name: "Listen with AudD (your own API key)",
+        what: "The same as SongRec, but identified by AudD, a paid recognition service, with a key you add in the app.",
+        rows: [["AudD", "A few seconds of audio, with your key"], ["LRCLIB", "The song's title and artist, to find lyrics"], ["Your key", "Stays on your computer"]],
+        note: "AudD charges for requests. Cadence never pays for or shares a key on your behalf."
+      }
+    };
+    var panel = document.getElementById("panel");
+    function showMode(id) {
+      var m = MODES[id];
+      var html = "<h3>" + m.name + "</h3><p>" + m.what + "</p><dl>";
+      m.rows.forEach(function (r) { html += "<dt>" + r[0] + "</dt><dd>" + r[1] + "</dd>"; });
+      panel.innerHTML = html + "</dl><p class='warn'>" + m.note + "</p>";
+    }
+    document.getElementById("seg").addEventListener("change", function (e) { showMode(e.target.value); });
+    showMode("media");
+  </script>
+</body>
+</html>

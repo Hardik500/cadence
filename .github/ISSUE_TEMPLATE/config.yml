@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Privacy and what Cadence sends
+    url: https://github.com/Hardik500/cadence/blob/main/PRIVACY.md
+    about: Read this first if your question is about data.

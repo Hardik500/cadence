@@ -1,9 +1,10 @@
 <script>
   import { onMount } from "svelte";
-  import { invoke, onState, windowAction, isPreview } from "./lib/bridge.js";
+  import { invoke, onState, onOpenSettings, windowAction, isPreview } from "./lib/bridge.js";
   import Lyrics from "./Lyrics.svelte";
   import Vibes from "./Vibes.svelte";
   import Ambient from "./Ambient.svelte";
+  import Settings from "./Settings.svelte";
 
   let s = $state(null);
   // Local clock: the last reported position and when we got it.
@@ -11,6 +12,7 @@
   let pos = $state(0);
   let hover = $state(false);
   let hideTimer;
+  let settingsOpen = $state(false);
 
   onMount(() => {
     let un;
@@ -25,6 +27,8 @@
         root.setProperty("--c3", c[2]);
       }
     }).then((u) => (un = u));
+    let unSettings;
+    onOpenSettings(openSettings).then((u) => (unSettings = u));
     let raf;
     const frame = (now) => {
       pos = base.pos + (base.rate * (now - base.t)) / 1000;
@@ -34,6 +38,7 @@
     return () => {
       cancelAnimationFrame(raf);
       un?.();
+      unSettings?.();
     };
   });
 
@@ -47,15 +52,23 @@
   const noLyrics = $derived(hasSong && !synced && !s?.lyrics?.plain && !s?.lyricsLoading);
   // True during a long instrumental stretch of synced lyrics (set by Lyrics).
   let lyricsQuiet = $state(false);
+  // Media-session mode: nothing is heard, the player alone names the song.
+  const listens = $derived((s?.detection ?? "media-session") !== "media-session");
   const permissionProblem = $derived(/allowed|permission/i.test(s?.problem ?? ""));
 
+  function openSettings() {
+    // The sheet needs the full window.
+    if (s?.compact) invoke("set_compact", { compact: false });
+    settingsOpen = true;
+  }
   function nudge(d) {
     invoke("nudge", { deltaMs: d });
   }
   function keydown(e) {
     if (e.key === "[") nudge(-50);
     if (e.key === "]") nudge(50);
-    if ((e.key === "r" || e.key === "R") && hasSong && !e.ctrlKey && !e.metaKey && !e.altKey) invoke("retry");
+    if (settingsOpen) return;
+    if ((e.key === "r" || e.key === "R") && hasSong && listens && !e.ctrlKey && !e.metaKey && !e.altKey) invoke("retry");
   }
   function wake() {
     hover = true;
@@ -129,12 +142,33 @@
           <i></i><i></i><i></i><i></i><i></i>
         </div>
         <p class="lead">{phase === "identifying" ? "Listening closely…" : "Play something"}</p>
-        <p class="sub">
-          {s?.input === "microphone" ? "Listening to the music around you." : "Cadence follows whatever this computer is playing."}
-        </p>
+        {#if !listens && mac}
+          <p class="sub">macOS doesn't tell apps what's playing. Turn on listening to use Cadence here.</p>
+          <button class="pill" onclick={openSettings}>Song detection…</button>
+        {:else if !listens}
+          <p class="sub">Cadence follows what your music player reports.</p>
+        {:else}
+          <p class="sub">
+            {s?.input === "microphone" ? "Listening to the music around you." : "Cadence follows whatever this computer is playing."}
+          </p>
+        {/if}
       </div>
     {/if}
   </section>
+
+  {#if s?.optInNotice && !settingsOpen}
+    <div class="problem notice">
+      {#if compact}
+        <button class="link" onclick={openSettings}>Listening is now opt-in · Song detection…</button>
+      {:else}
+        Listening is now off unless you turn it on. Cadence reads what your player reports; to recognise other audio, choose a listening mode in Song detection.
+      {/if}
+      <span class="row">
+        <button class="link" onclick={openSettings}>Song detection…</button>
+        <button class="link" onclick={() => invoke("dismiss_notice")}>Got it</button>
+      </span>
+    </div>
+  {/if}
 
   {#if s?.problem}
     <div class="problem">
@@ -151,9 +185,14 @@
         <button onclick={() => nudge(50)} aria-label="Lyrics earlier">+</button>
       </div>
     {/if}
-    {#if hasSong}
+    {#if hasSong && listens}
       <button class="icon" onclick={() => invoke("retry")} aria-label="Listen again" title="Wrong song or out of sync? Listen again (R)">
         <svg viewBox="0 0 16 16"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M13.5 1.8v2.8h-2.8" /></svg>
+      </button>
+    {/if}
+    {#if !compact}
+      <button class="icon" onclick={openSettings} aria-label="Song detection" title="Song detection">
+        <svg viewBox="0 0 16 16"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7" /><circle cx="10.5" cy="4.5" r="1.5" /><circle cx="5.5" cy="11.5" r="1.5" /></svg>
       </button>
     {/if}
     <button class="icon" class:on={s?.pinned} onclick={() => invoke("set_pinned", { pinned: !s?.pinned })} aria-label="Keep on top" title="Keep on top">
@@ -167,6 +206,7 @@
       {/if}
     </button>
   </footer>
+  {#if settingsOpen}<Settings {s} onclose={() => (settingsOpen = false)} />{/if}
   {#if isPreview && !new URLSearchParams(location.search).has("shot")}<div class="previewtag">Preview</div>{/if}
 </main>
 
@@ -228,6 +268,10 @@
   .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 4px 0 18px; }
 
   .problem { position: relative; z-index: 3; margin: 0 20px 8px; padding: 10px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); font-size: 13px; line-height: 1.4; }
+  .notice .row { display: flex; gap: 14px; margin-top: 6px; }
+  .notice .link { padding: 0; }
+  .compact .notice { white-space: nowrap; }
+  .compact .notice .row { display: none; }
   .link { border: 0; background: none; padding: 0 0 0 6px; text-decoration: underline; cursor: pointer; font-size: 13px; }
 
   .controls { position: absolute; z-index: 3; right: 14px; bottom: 14px; display: flex; gap: 6px; align-items: center; opacity: 0; transform: translateY(4px); transition: opacity 0.25s, transform 0.25s; }

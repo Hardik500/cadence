@@ -23,6 +23,32 @@ web view only draws what it's told.
  └────────────────────────────────────────────────────────────────────────┘
 ```
 
+## Song detection modes
+
+`[detection] mode` in settings, chosen in the window's **Song detection** sheet
+(tray → *Song Detection…*):
+
+| Mode | Audio capture | Recognizers |
+| --- | --- | --- |
+| `media-session` (default) | none: no stream is opened | none |
+| `shazam` | loopback or mic | Shazam, then AudD if `recognition.audd.enabled` |
+| `audd` | loopback or mic | AudD only (needs `api_token`) |
+
+The gate is in two places. The shell (`start_capture`) never opens a capture
+stream in media-session mode and hands the engine `NoAudio`.
+`cadence_providers::recognizers` returns an empty chain, and an engine with
+no recognizers is **player-only**: `tick` never reads the source, no
+recognition starts, and the OS media session alone sets the song, position,
+pause and play (`Engine::player_tick`). A player that gives no position gets
+untimed lyrics. Changing mode sends `Command::SetRecognizers` and then
+`Command::SetSource`. Tests: `engine::tests::media_session_mode_*`,
+`turning_listening_off_stops_recognition`, and the registry and config tests.
+
+Settings files from 0.1.8 and earlier (`version` < 4), or an install that has
+a lyrics cache but no settings file, start in `media-session` with
+`opt_in_notice = true`: the window shows a one-time notice that listening is
+now opt-in.
+
 ## Crates
 
 | Crate | Job | Depends on |
@@ -131,7 +157,7 @@ Nothing in the engine is tied to Shazam, AudD, LRCLIB or personal use:
 
 - **Licensed recognizer** (ACRCloud, AudD on a company key): implement
   `Recognizer` in `cadence-providers`, add one arm to `recognizers()`.
-- **Licensed lyrics** (Musixmatch, LyricFind): implement `LyricsProvider`, add
+- **Licensed lyrics** (a commercial lyrics catalogue): implement `LyricsProvider`, add
   one arm to `lyrics()`. The chain prefers synced results across providers.
 - **Keys off the client:** AudD's `endpoint` is a setting, so a small relay that
   speaks AudD's protocol and adds the key server-side drops in with no code
