@@ -14,6 +14,10 @@
   <link rel="preload" href="fonts/atkinson-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/atkinson-700.woff2" as="font" type="font/woff2" crossorigin>
   <style>
+    /* Registered so the song colours cross-fade instead of snapping. */
+    @property --f1 { syntax: "<color>"; inherits: true; initial-value: #b9506e; }
+    @property --f2 { syntax: "<color>"; inherits: true; initial-value: #3d1a47; }
+    @property --f3 { syntax: "<color>"; inherits: true; initial-value: #d08a5c; }
     @font-face { font-family: "Schibsted Grotesk"; src: url(fonts/schibsted.woff2) format("woff2"); font-weight: 400 900; font-display: optional; }
     @font-face { font-family: "Atkinson Hyperlegible"; src: url(fonts/atkinson-400.woff2) format("woff2"); font-weight: 400; font-display: optional; }
     @font-face { font-family: "Atkinson Hyperlegible"; src: url(fonts/atkinson-700.woff2) format("woff2"); font-weight: 700; font-display: optional; }
@@ -28,15 +32,19 @@
       --night: #1a0f1e;
       --line: rgba(251, 244, 241, 0.12);
       /* The hero's field; the script swaps these per song. */
-      --f1: var(--rose);
-      --f2: var(--plum);
-      --f3: var(--amber);
+      --f1: #b9506e;
+      --f2: #3d1a47;
+      --f3: #d08a5c;
       --display: "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
       --body: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
       color-scheme: dark;
     }
     * { box-sizing: border-box; }
-    html { background: var(--night); scroll-behavior: smooth; }
+    html { background: var(--night); scroll-behavior: smooth; transition: --f1 6s cubic-bezier(0.4, 0, 0.2, 1), --f2 6s cubic-bezier(0.4, 0, 0.2, 1), --f3 6s cubic-bezier(0.4, 0, 0.2, 1); }
+    /* The rest of the page keeps a faint tint of the song that's playing. */
+    body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+      background: radial-gradient(55% 45% at 88% 18%, color-mix(in oklab, var(--f1) 13%, transparent), transparent 70%),
+                  radial-gradient(50% 40% at 6% 92%, color-mix(in oklab, var(--f3) 8%, transparent), transparent 70%); }
     @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
     body { margin: 0; font-family: var(--body); font-size: 17px; line-height: 1.55; color: var(--ink); -webkit-font-smoothing: antialiased; }
     a { color: inherit; text-underline-offset: 3px; }
@@ -48,7 +56,7 @@
     /* ---------- Hero: the app, playing ---------- */
     .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; overflow: hidden; isolation: isolate; background: var(--plum); }
     .field { position: absolute; inset: -25%; z-index: -2; filter: blur(80px) saturate(1.15); }
-    .field i { position: absolute; border-radius: 50%; transition: background 2.4s ease; }
+    .field i { position: absolute; border-radius: 50%; }
     .field i:nth-child(1) { background: var(--f1); width: 70%; height: 80%; left: -5%; top: -5%; animation: d1 34s ease-in-out infinite alternate; }
     .field i:nth-child(2) { background: var(--f2); width: 75%; height: 85%; right: -10%; bottom: -10%; animation: d2 42s ease-in-out infinite alternate; }
     .field i:nth-child(3) { background: var(--f3); width: 45%; height: 50%; left: 35%; top: 30%; opacity: 0.5; animation: d3 50s ease-in-out infinite alternate; }
@@ -56,6 +64,10 @@
     @keyframes d2 { to { transform: translate(-12%, -8%) scale(0.92); } }
     @keyframes d3 { to { transform: translate(-22%, 14%) scale(1.15); } }
     /* Keeps white text readable on any of the songs' colours, and fades into the page. */
+    .bubbles { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; pointer-events: none; }
+    .hero > .wrap { position: relative; z-index: 1; }
+    .hero.over-bubble { cursor: pointer; }
+    .col li.vibe { font-size: calc(var(--ls) * 0.62); font-weight: 600; letter-spacing: -0.01em; }
     .hero::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(26, 15, 30, 0.28) 0%, rgba(26, 15, 30, 0.38) 60%, var(--night) 100%); }
 
     .top { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
@@ -66,7 +78,7 @@
 
     .player { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 2vh 0 4vh; }
     .now { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; min-height: 44px; }
-    .cover { width: 44px; height: 44px; border-radius: 8px; flex: none; background: linear-gradient(135deg, var(--f1), var(--f3)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); transition: background 2.4s ease; }
+    .cover { width: 44px; height: 44px; border-radius: 8px; flex: none; background: linear-gradient(135deg, var(--f1), var(--f3)); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3); }
     .now b { display: block; font-size: 15px; line-height: 1.3; }
     .now span { display: block; font-size: 14px; color: var(--ink-2); line-height: 1.3; }
     .now > div { transition: opacity 0.5s ease; }
@@ -175,14 +187,16 @@
       .keys li { grid-template-columns: 1fr; gap: 4px; }
     }
     @media (prefers-reduced-motion: reduce) {
-      .field i { animation: none; }
-      .col, .col li, .field i, .cover { transition: none; }
+      .field i { animation: none !important; } /* beats the :nth-child rules */
+      .col, .col li { transition: none; }
+      html { transition: none; }
     }
   </style>
 </head>
 <body>
   <header class="hero">
     <div class="field" aria-hidden="true"><i></i><i></i><i></i></div>
+    <canvas class="bubbles" id="bubbles" aria-hidden="true"></canvas>
     <div class="wrap top">
       <a class="mark" href="./"><img src="icon.png" alt="" width="30" height="30">Cadence</a>
       <a class="gh" href="https://github.com/Hardik500/cadence">GitHub</a>
@@ -339,6 +353,7 @@
       root.setProperty("--f1", s.colors[0]);
       root.setProperty("--f2", s.colors[1]);
       root.setProperty("--f3", s.colors[2]);
+      if (window.fieldFx) window.fieldFx.palette(s.colors);
       document.getElementById("now-title").textContent = s.title;
       document.getElementById("now-artist").textContent = s.artist;
     }
@@ -365,18 +380,28 @@
         timer = setTimeout(step, 2700);
         return;
       }
-      // End of the verse: the next song, its colours and title.
+      // End of the verse: the next song starts with an instrumental intro,
+      // like the app's "No words, just vibes." The colours cross-fade meanwhile.
       col.classList.add("swap");
       now.classList.add("swap");
       timer = setTimeout(function () {
         song = (song + 1) % SONGS.length;
         line = 0;
         paint(SONGS[song]);
-        render(SONGS[song]);
+        col.innerHTML = '<li class="vibe on">No words, just vibes.</li>';
         show(0);
         col.classList.remove("swap");
         now.classList.remove("swap");
-        timer = setTimeout(step, 2400);
+        if (window.fieldFx) window.fieldFx.burst(5);
+        timer = setTimeout(function () {
+          col.classList.add("swap");
+          timer = setTimeout(function () {
+            render(SONGS[song]);
+            show(0);
+            col.classList.remove("swap");
+            timer = setTimeout(step, 2700);
+          }, 600);
+        }, 4200);
       }, 700);
     }
     render(SONGS[0]);
@@ -393,6 +418,134 @@
       clearTimeout(timer);
       if (!document.hidden) timer = setTimeout(step, 1500);
     });
+
+    // ---- Bubbles: soft orbs drifting up through the field, as in the app's
+    // instrumental screen. They lean away from the cursor; click one to pop it.
+    (function () {
+      var hero = document.querySelector(".hero"), cv = document.getElementById("bubbles");
+      var ctx = cv.getContext("2d");
+      if (!ctx) return;
+      var W = 0, H = 0, dpr = 1, list = [], pops = [], running = false, last = 0, raf = 0;
+      var mouse = { x: -1e4, y: -1e4 };
+      var small = window.innerWidth < 700, COUNT = small ? 9 : 16;
+      // The canvas follows the CSS colours, eased the same slow way.
+      var cur = [[185, 80, 110], [61, 26, 71], [208, 138, 92]], target = cur.map(function (c) { return c.slice(); });
+      function hex(h) { return [1, 3, 5].map(function (i) { return parseInt(h.substr(i, 2), 16); }); }
+      function setPalette(colors) { target = colors.map(hex); }
+
+      function make(fromBottom) {
+        var d = 0.35 + Math.random() * 0.65; // depth: near bubbles are bigger, brighter, faster
+        return {
+          x: Math.random() * W, y: fromBottom ? H + 80 * Math.random() + 40 : Math.random() * H,
+          r: (small ? 10 : 14) + d * d * (small ? 34 : 56), d: d,
+          vy: -(6 + 16 * d), sway: 8 + 22 * Math.random(), ph: Math.random() * 6.28, sp: 0.15 + Math.random() * 0.25,
+          c: Math.random() < 0.5 ? 0 : Math.random() < 0.6 ? 2 : 1, a: 0.13 + 0.22 * d, ox: 0, oy: 0, born: performance.now()
+        };
+      }
+      function resize() {
+        dpr = Math.min(1.5, window.devicePixelRatio || 1);
+        W = hero.clientWidth; H = hero.clientHeight;
+        cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+      function rgba(c, a) { return "rgba(" + (c[0] | 0) + "," + (c[1] | 0) + "," + (c[2] | 0) + "," + a + ")"; }
+
+      function draw(t, dt) {
+        ctx.clearRect(0, 0, W, H);
+        var k = 1 - Math.exp(-dt / 1.8); // ~6 s to settle, like the CSS cross-fade
+        for (var i = 0; i < 3; i++) for (var j = 0; j < 3; j++) cur[i][j] += (target[i][j] - cur[i][j]) * k;
+        for (var n = 0; n < list.length; n++) {
+          var b = list[n];
+          b.y += b.vy * dt;
+          var x = b.x + Math.sin(t / 1000 * b.sp + b.ph) * b.sway;
+          // Lean away from the cursor, then drift back.
+          var dx = x + b.ox - mouse.x, dy = b.y + b.oy - mouse.y, dist = Math.sqrt(dx * dx + dy * dy), reach = 150 + b.r;
+          if (dist < reach && dist > 0.1) { var push = (1 - dist / reach) * 70 * dt * b.d; b.ox += dx / dist * push; b.oy += dy / dist * push; }
+          b.ox *= 1 - 0.6 * dt; b.oy *= 1 - 0.6 * dt;
+          b.cx = x + b.ox; b.cy = b.y + b.oy;
+          if (b.cy < -b.r - 20) {
+            // Off the top: extras from a burst retire, the rest come back from below.
+            if (list.length > COUNT) { list.splice(n, 1); n--; } else list[n] = make(true);
+            continue;
+          }
+          var fade = Math.min(1, (t - b.born) / 1500); // new bubbles fade in
+          var g = ctx.createRadialGradient(b.cx - b.r * 0.18, b.cy - b.r * 0.22, b.r * 0.08, b.cx, b.cy, b.r);
+          var col = b.c === 1 ? [251, 244, 241] : cur[b.c];
+          // Densest in the middle, a touch lighter there, fading evenly to the edge.
+          var lite = [col[0] + (255 - col[0]) * 0.35, col[1] + (250 - col[1]) * 0.35, col[2] + (246 - col[2]) * 0.35];
+          g.addColorStop(0, rgba(lite, b.a * fade));
+          g.addColorStop(0.5, rgba(col, b.a * 0.65 * fade));
+          g.addColorStop(1, rgba(col, 0));
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(b.cx, b.cy, b.r, 0, 6.2832); ctx.fill();
+        }
+        // Pops: a soft ring and a word (or a note) that floats up and fades.
+        for (var p = pops.length - 1; p >= 0; p--) {
+          var o = pops[p], age = (t - o.t) / 1000;
+          if (age > 1.8) { pops.splice(p, 1); continue; }
+          var e = 1 - Math.pow(1 - Math.min(1, age / 0.9), 3);
+          ctx.strokeStyle = rgba([251, 244, 241], 0.45 * (1 - e));
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(o.x, o.y, o.r * (0.8 + e * 0.9), 0, 6.2832); ctx.stroke();
+          ctx.globalAlpha = Math.max(0, 1 - age / 1.8) * Math.min(1, age / 0.25);
+          ctx.fillStyle = "#fbf4f1";
+          ctx.font = (o.note ? "600 26px " : "700 20px ") + "'Schibsted Grotesk', system-ui, sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(o.word, o.x, o.y - 18 - age * 26);
+          ctx.globalAlpha = 1;
+        }
+      }
+      function loop(now) {
+        var dt = Math.min(0.05, (now - (last || now)) / 1000);
+        last = now;
+        draw(now, dt);
+        raf = running ? requestAnimationFrame(loop) : 0;
+      }
+      function start() { if (!running && !still) { running = true; last = 0; raf = requestAnimationFrame(loop); } }
+      function stop() { running = false; cancelAnimationFrame(raf); raf = 0; }
+
+      function hit(x, y) {
+        for (var i = list.length - 1; i >= 0; i--) {
+          var b = list[i], dx = x - b.cx, dy = y - b.cy, r = Math.max(22, b.r * 0.8);
+          if (dx * dx + dy * dy < r * r && b.cy < H - 40) return i;
+        }
+        return -1;
+      }
+      function local(e) { var r = hero.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; }
+      function interactive(e) { return !still && !(e.target.closest && e.target.closest("a, button")); }
+      hero.addEventListener("pointermove", function (e) {
+        var p = local(e); mouse.x = p.x; mouse.y = p.y;
+        hero.classList.toggle("over-bubble", interactive(e) && hit(p.x, p.y) >= 0);
+      });
+      hero.addEventListener("pointerleave", function () { mouse.x = mouse.y = -1e4; hero.classList.remove("over-bubble"); });
+      hero.addEventListener("pointerdown", function (e) {
+        if (!interactive(e)) return;
+        var p = local(e), i = hit(p.x, p.y);
+        if (i < 0) return;
+        var b = list[i], words = [];
+        [].forEach.call(col.children, function (li) {
+          li.textContent.split(/[\s,.]+/).forEach(function (w) { if (w.length > 3) words.push(w.toLowerCase()); });
+        });
+        var note = !words.length || Math.random() < 0.35;
+        pops.push({ x: b.cx, y: b.cy, r: b.r, t: performance.now(), note: note, word: note ? (Math.random() < 0.5 ? "♪" : "♫") : words[(Math.random() * words.length) | 0] });
+        list[i] = make(true);
+        hero.classList.remove("over-bubble");
+      });
+
+      resize();
+      for (var i = 0; i < COUNT; i++) list.push(make(false));
+      list.forEach(function (b) { b.born = -1e4; });
+      window.addEventListener("resize", function () { resize(); if (still) draw(0, 0); });
+      window.fieldFx = {
+        palette: setPalette,
+        list: list,
+        // A few extra bubbles rise at the start of an instrumental part.
+        burst: function (n) { for (var k = 0; k < n && list.length < COUNT + 8; k++) list.push(make(true)); }
+      };
+      if (still) { draw(0, 0); return; } // reduced motion: one still frame, no game
+      new IntersectionObserver(function (es) { es[0].isIntersecting && !document.hidden ? start() : stop(); }).observe(hero);
+      document.addEventListener("visibilitychange", function () { document.hidden ? stop() : start(); });
+    })();
 
     // ---- Download button: the installer for this OS from the latest release.
     (function () {
