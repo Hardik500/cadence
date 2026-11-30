@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cadence: time-synced lyrics for whatever your computer is playing</title>
+  <meta name="description" content="Free desktop app that shows time-synced lyrics for Spotify, YouTube and most players. No accounts, no telemetry. Windows, macOS, Linux.">
+  <meta property="og:title" content="Cadence">
+  <meta property="og:description" content="Time-synced lyrics for whatever your computer is playing.">
+  <meta property="og:image" content="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.webp">
+  <link rel="icon" href="favicon.png">
+  <style>
+    :root {
+      --base: #1c1020;
+      --ink: #fff;
+      --ink-2: rgba(255, 255, 255, 0.66);
+      --ink-3: rgba(255, 255, 255, 0.4);
+      --c1: #e0566f;
+      --c2: #6a2f7a;
+      --c3: #f0a35e;
+      --font: -apple-system, "SF Pro Display", BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    html { background: var(--base); }
+    body { margin: 0; font-family: var(--font); color: var(--ink); -webkit-font-smoothing: antialiased; line-height: 1.5; overflow-x: hidden; }
+    a { color: inherit; }
+
+    /* The app's look: a slow, blurred field of cover colours. */
+    .glow { position: fixed; inset: -20%; z-index: -2; filter: blur(90px) saturate(1.2); opacity: 0.7; pointer-events: none; }
+    .glow i { position: absolute; width: 60%; height: 60%; border-radius: 50%; mix-blend-mode: screen; }
+    .glow i:nth-child(1) { background: var(--c1); left: 0; top: 0; animation: d1 40s ease-in-out infinite alternate; }
+    .glow i:nth-child(2) { background: var(--c2); right: 0; bottom: 0; animation: d2 48s ease-in-out infinite alternate; }
+    .glow i:nth-child(3) { background: var(--c3); left: 35%; top: 40%; width: 40%; height: 40%; opacity: 0.45; animation: d3 56s ease-in-out infinite alternate; }
+    body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(10, 4, 12, 0.35), rgba(10, 4, 12, 0.75)); }
+    @keyframes d1 { to { transform: translate(15%, 12%) scale(1.1); } }
+    @keyframes d2 { to { transform: translate(-14%, -10%) scale(0.9); } }
+    @keyframes d3 { to { transform: translate(-18%, 16%) scale(1.15); } }
+    @media (prefers-reduced-motion: reduce) { .glow i { animation: none; } }
+
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+    nav { display: flex; align-items: center; gap: 10px; padding: 24px 0; font-weight: 600; }
+    nav img { width: 28px; height: 28px; border-radius: 7px; }
+    nav .links { margin-left: auto; display: flex; gap: 22px; font-weight: 500; font-size: 15px; }
+    nav .links a { color: var(--ink-2); text-decoration: none; }
+    nav .links a:hover { color: var(--ink); }
+
+    .hero { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 56px; align-items: center; min-height: calc(100vh - 160px); padding: 24px 0 48px; }
+    h1 { margin: 0; font-size: clamp(38px, 4.6vw, 58px); line-height: 1.04; letter-spacing: -0.025em; font-weight: 800; }
+    h1 .dim { color: var(--ink-3); }
+    .pitch { margin: 22px 0 30px; font-size: 19px; color: var(--ink-2); max-width: 34ch; }
+    .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+    .btn { display: inline-flex; align-items: center; gap: 10px; padding: 14px 24px; border-radius: 999px; background: rgba(255, 255, 255, 0.94); color: #1b1b1f; font-weight: 650; font-size: 16px; text-decoration: none; transition: background 0.15s, transform 0.15s; }
+    .btn:hover { background: #fff; transform: translateY(-1px); }
+    .btn svg { width: 18px; height: 18px; }
+    .other { font-size: 14px; color: var(--ink-2); }
+    .meta { margin-top: 18px; font-size: 13.5px; color: var(--ink-3); }
+
+    .demo { position: relative; margin: 0; }
+    .demo img { display: block; width: 100%; height: auto; border-radius: 18px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06); background: rgba(0, 0, 0, 0.25); aspect-ratio: 16 / 9; object-fit: cover; }
+    .demo figcaption { margin-top: 10px; font-size: 12.5px; color: var(--ink-3); text-align: center; }
+
+    section.more { padding: 40px 0 72px; display: grid; grid-template-columns: 1fr 1fr; gap: 56px; }
+    h2 { margin: 0 0 18px; font-size: 26px; letter-spacing: -0.01em; }
+    .how ol { margin: 0; padding: 0; list-style: none; counter-reset: s; }
+    .how li { counter-increment: s; position: relative; padding: 0 0 18px 44px; color: var(--ink-2); }
+    .how li b { color: var(--ink); }
+    .how li::before { content: counter(s); position: absolute; left: 0; top: -1px; width: 28px; height: 28px; border-radius: 50%; background: rgba(255, 255, 255, 0.12); display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--ink); }
+
+    details { border-top: 1px solid rgba(255, 255, 255, 0.1); padding: 14px 0; }
+    details:last-of-type { border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
+    summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; gap: 16px; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; color: var(--ink-3); font-weight: 400; font-size: 20px; line-height: 1; transition: transform 0.2s; }
+    details[open] summary::after { transform: rotate(45deg); }
+    details p { margin: 10px 0 2px; color: var(--ink-2); font-size: 15px; }
+    summary:focus-visible, a:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.85); outline-offset: 3px; border-radius: 6px; }
+
+    footer { padding: 28px 0 44px; border-top: 1px solid rgba(255, 255, 255, 0.08); font-size: 13.5px; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 10px 24px; }
+    footer a { color: var(--ink-2); }
+
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; gap: 36px; min-height: 0; padding-top: 8px; }
+      section.more { grid-template-columns: 1fr; gap: 36px; }
+      nav .links a.hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="glow" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <div class="wrap">
+    <nav>
+      <img src="icon.png" alt="">
+      <span>Cadence</span>
+      <div class="links">
+        <a href="#faq" class="hide-sm">FAQ</a>
+        <a href="https://github.com/Hardik500/cadence/issues">Issues</a>
+        <a href="https://github.com/Hardik500/cadence">GitHub</a>
+      </div>
+    </nav>
+
+    <main class="hero">
+      <div>
+        <h1>Lyrics, in time, <span class="dim">for whatever you're playing.</span></h1>
+        <p class="pitch">Cadence reads what your music player is playing and scrolls the lyrics line by line, for Spotify, YouTube and most players. Free, no accounts.</p>
+        <div class="cta">
+          <a class="btn" id="download" href="https://github.com/Hardik500/cadence/releases/latest">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+            <span id="download-label">Download</span>
+          </a>
+          <a class="other" href="https://github.com/Hardik500/cadence/releases/latest">Other platforms</a>
+        </div>
+        <p class="meta" id="meta">Windows 10/11 · macOS · Linux · open source (GPL-3.0)</p>
+      </div>
+      <figure class="demo">
+        <a href="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.mp4">
+          <img src="https://github.com/Hardik500/cadence/releases/download/v0.1.6/cadence-demo.webp" width="1280" height="720" alt="Cadence showing a song's lyrics scrolling in time, nudging timing, switching to compact mode and following a song change">
+        </a>
+        <figcaption>Click to watch with sound · the song in the video is made up</figcaption>
+      </figure>
+    </main>
+
+    <section class="more">
+      <div class="how">
+        <h2>How it works</h2>
+        <ol>
+          <li><b>Your player says what's playing.</b> Spotify, browsers and most players report the song and position to the system. Cadence reads that; nothing is recorded.</li>
+          <li><b>LRCLIB has the lyrics.</b> Cadence looks the song up in LRCLIB, a free, open, community lyrics database, and picks the timing most uploads agree on.</li>
+          <li><b>A local clock keeps the beat.</b> Lines light up as they're sung and follow pause, play and seeks instantly.</li>
+          <li><b>Optional: listening.</b> Turn it on to identify songs your player doesn't report (games, videos, music in the room) through SongRec or AudD.</li>
+        </ol>
+      </div>
+
+      <div id="faq">
+        <h2>Questions</h2>
+        <details>
+          <summary>Windows says "Windows protected your PC"</summary>
+          <p>Cadence isn't code-signed yet (certificates cost money every year), so SmartScreen warns about it the first time. Click <b>More info → Run anyway</b>. The installers are built from the public source by GitHub Actions.</p>
+        </details>
+        <details>
+          <summary>What are the song detection modes?</summary>
+          <p><b>Media session only</b> (default) reads what your player reports and records nothing. <b>Listen + SongRec</b> also fingerprints a few seconds of audio and asks Shazam through an unofficial API that may stop working at any time. <b>Listen + AudD</b> does the same with AudD, a paid service, using your own key. On a Mac, use a listening mode: macOS doesn't let apps read what's playing.</p>
+        </details>
+        <details>
+          <summary>What does Cadence send, and where?</summary>
+          <p>No accounts, no telemetry. The song's title and artist go to LRCLIB for lyrics. Only if you turn listening on: an audio fingerprint to Shazam, or a short clip to AudD. Lyrics are cached on your computer. <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Full privacy notes</a>.</p>
+        </details>
+        <details>
+          <summary>Is this an official app?</summary>
+          <p>No. Cadence is an independent open-source project, not affiliated with or endorsed by Musixmatch, Shazam, Apple, Spotify or LRCLIB. Lyrics come from LRCLIB and belong to their respective owners; Cadence never bundles or redistributes them.</p>
+        </details>
+        <details>
+          <summary>Found a bug or have an idea?</summary>
+          <p><a href="https://github.com/Hardik500/cadence/issues/new/choose">Open an issue</a> on GitHub. For wrong lyrics or timing, include the song, your player and detection mode.</p>
+        </details>
+      </div>
+    </section>
+
+    <footer>
+      <span>Cadence · <a href="https://github.com/Hardik500/cadence/blob/main/LICENSE">GPL-3.0-or-later</a></span>
+      <span>Lyrics by <a href="https://lrclib.net">LRCLIB</a> · recognition adapted from <a href="https://github.com/marin-m/SongRec">SongRec</a></span>
+      <span><a href="https://github.com/Hardik500/cadence/releases">All releases</a> · <a href="https://github.com/Hardik500/cadence/issues">Issues</a> · <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Privacy</a></span>
+    </footer>
+  </div>
+
+  <script>
+    // Point the button at the right installer for this OS, from the latest
+    // release. Without JS or the API, it links to the releases page.
+    (function () {
+      var ua = navigator.userAgent, plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      var os = /Win/i.test(plat + ua) ? "windows" : /Mac/i.test(plat + ua) && !/iPhone|iPad/.test(ua) ? "mac" : /Linux|X11/i.test(plat + ua) && !/Android/i.test(ua) ? "linux" : null;
+      if (!os) return;
+      var names = { windows: "Windows", mac: "macOS", linux: "Linux" };
+      var pick = {
+        windows: function (n) { return /x64-setup\.exe$/.test(n); },
+        mac: function (n) { return /universal\.dmg$/.test(n); },
+        linux: function (n) { return /\.AppImage$/.test(n); }
+      }[os];
+      var btn = document.getElementById("download"), label = document.getElementById("download-label");
+      label.textContent = "Download for " + names[os];
+      fetch("https://api.github.com/repos/Hardik500/cadence/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (rel) {
+          if (!rel) return;
+          var a = (rel.assets || []).filter(function (x) { return pick(x.name); })[0];
+          if (a) btn.href = a.browser_download_url;
+          var mb = a ? " · " + Math.round(a.size / 1e6) + " MB" : "";
+          document.getElementById("meta").textContent = "Version " + rel.tag_name.replace(/^v/, "") + " for " + names[os] + mb + " · Windows 10/11 · macOS · Linux · open source";
+        })
+        .catch(function () {});
+    })();
+  </script>
+</body>
+</html>
