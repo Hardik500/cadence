@@ -157,7 +157,7 @@ Nothing in the engine is tied to Shazam, AudD, LRCLIB or personal use:
 
 - **Licensed recognizer** (ACRCloud, AudD on a company key): implement
   `Recognizer` in `cadence-providers`, add one arm to `recognizers()`.
-- **Licensed lyrics** (Musixmatch, LyricFind): implement `LyricsProvider`, add
+- **Licensed lyrics** (a commercial lyrics catalogue): implement `LyricsProvider`, add
   one arm to `lyrics()`. The chain prefers synced results across providers.
 - **Keys off the client:** AudD's `endpoint` is a setting, so a small relay that
   speaks AudD's protocol and adds the key server-side drops in with no code
