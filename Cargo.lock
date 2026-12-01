@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-app"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cadence-audio",
  "cadence-core",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-audio"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cadence-core",
  "cpal",
@@ -502,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-cli"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "cadence-audio",
  "cadence-core",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "directories",
@@ -535,7 +535,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-nowplaying"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "log",
  "windows",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-providers"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "cadence-core",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "cadence-shazam"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
