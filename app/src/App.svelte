@@ -171,7 +171,7 @@
   {/if}
 
   {#if s?.problem}
-    <div class="problem">
+    <div class="problem" title={s.problem}>
       {s.problem}
       {#if permissionProblem}<button class="link" onclick={() => invoke("open_privacy_settings")}>Open privacy settings</button>{/if}
     </div>
@@ -298,7 +298,8 @@
   .compact .plain .note { display: none; }
   .compact .why { display: none; }
   .compact .plain p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .compact .problem { position: absolute; left: 12px; right: 154px; top: 8px; margin: 0; padding: 3px 10px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: rgba(0, 0, 0, 0.45); }
+  /* Wraps to a second line rather than cutting the message off. */
+  .compact .problem { position: absolute; left: 12px; right: 154px; top: 8px; margin: 0; padding: 3px 10px; font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; background: rgba(0, 0, 0, 0.45); }
   .compact .controls { bottom: 50%; transform: translateY(50%); }
 
   .previewtag { position: absolute; left: 12px; bottom: 10px; z-index: 4; font-size: 11px; color: var(--ink-3); }
