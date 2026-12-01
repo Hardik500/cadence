@@ -2,7 +2,8 @@ name: Installers
 
 # Builds Windows, macOS (universal) and Linux installers.
 # Push a tag like v0.1.6 and the release is published once all three builds
-# pass, with notes from docs/releases/<tag>.md if that file exists.
+# pass, with notes from docs/releases/<tag>.md if that file exists, plus
+# version-free copies of the installers (scripts/stable-asset-names.sh).
 # Run it by hand from the Actions tab to just get the files as artifacts.
 on:
   push:
@@ -83,6 +84,17 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      # Version-free copies (Cadence-macos-universal.dmg, Cadence-windows-x64-setup.exe…)
+      # so .../releases/latest/download/<name> links always get the newest file.
+      # Added while the release is still a draft, so they're there the moment it's latest.
+      - name: Add stable-named copies of the installers
+        # A convenience: if it fails, still publish (the site falls back to the
+        # versioned files); re-run scripts/stable-asset-names.sh by hand later.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: scripts/stable-asset-names.sh "$TAG"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

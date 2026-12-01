@@ -94,16 +94,27 @@
     .col li.on { opacity: 1; transform: none; }
     .col li.past { opacity: 0.18; }
 
-    .pitch { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 20px 48px; padding: 8px 0 52px; }
-    .cta { min-height: 84px; align-content: center; }
+    .pitch { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr); align-items: center; gap: 20px 48px; padding: 8px 0 44px; }
     .pitch h1 { margin: 0; font-family: var(--body); font-weight: 700; font-size: clamp(19px, 1.7vw, 23px); line-height: 1.4; max-width: 30ch; color: var(--ink); }
-    .cta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; }
-    .btn { display: inline-flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 26px; border-radius: 999px; background: var(--ink); color: #2a1230; font-weight: 700; font-size: 17px; text-decoration: none; box-shadow: 0 10px 30px rgba(26, 15, 30, 0.35); transition: transform 0.15s ease, box-shadow 0.15s ease; }
-    .btn:hover { transform: translateY(-1px); box-shadow: 0 14px 36px rgba(26, 15, 30, 0.45); }
+    /* Two downloads side by side; the visitor's OS comes first and gets the solid style. */
+    .cta { display: flex; flex-wrap: wrap; gap: 14px 16px; }
+    .dl { display: flex; flex-direction: column; gap: 8px; flex: 1 1 236px; min-width: 0; }
+    .cta.mac-first .dl.mac, .cta.win-first .dl.win { order: -1; }
+    .more { order: 1; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0 22px; margin: -4px 0 0; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 52px; padding: 0 22px; border-radius: 999px; background: transparent; color: var(--ink); border: 1.5px solid rgba(251, 244, 241, 0.55); font-weight: 700; font-size: 17px; text-decoration: none; white-space: nowrap; transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease; }
+    .btn:hover { transform: translateY(-1px); background: rgba(251, 244, 241, 0.1); }
+    .dl.main .btn { background: var(--ink); color: #2a1230; border-color: var(--ink); box-shadow: 0 10px 30px rgba(26, 15, 30, 0.35); }
+    .dl.main .btn:hover { box-shadow: 0 14px 36px rgba(26, 15, 30, 0.45); }
+    /* One line, always present, so filling in the version never moves anything. */
+    .meta { display: block; min-height: 1.45em; padding-left: 4px; font-size: 14px; line-height: 1.45; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .btn svg { width: 18px; height: 18px; flex: none; }
     .quiet { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink-2); font-size: 16px; }
     .quiet:hover { color: var(--ink); }
-    .version { display: block; width: 100%; font-size: 14px; color: var(--ink-3); }
+    .quiet[hidden] { display: none; }
+    .assets { margin: 0 0 20px; padding: 0; list-style: none; }
+    .assets li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; border-top: 1px solid var(--line); }
+    .assets a { display: inline-flex; align-items: center; min-height: 44px; font-weight: 700; }
+    .assets span { display: inline-flex; align-items: center; color: var(--ink-3); font-size: 15px; }
 
     /* ---------- Sections ---------- */
     section { padding: clamp(64px, 9vw, 120px) 0 0; }
@@ -180,8 +191,7 @@
       .lyrics { height: calc(var(--ls) * 8.4); --ls: clamp(30px, 8.6vw, 40px); }
       .now { margin-bottom: 14px; }
       .pitch { padding-bottom: 40px; }
-      .cta, .btn { width: 100%; }
-      .btn { justify-content: center; }
+      .dl { flex-basis: 100%; }
       .panel dl { grid-template-columns: 1fr; gap: 4px; }
       .panel dd + dt { margin-top: 10px; }
       .keys li { grid-template-columns: 1fr; gap: 4px; }
@@ -221,14 +231,41 @@
 
     <div class="wrap pitch">
       <h1>Time-synced lyrics for whatever your computer is playing.</h1>
-      <div class="cta">
-        <a class="btn" id="download" href="https://github.com/Hardik500/cadence/releases/latest">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
-          <span id="download-label">Download Cadence</span>
-        </a>
-        <a class="quiet" href="https://github.com/Hardik500/cadence/releases/latest">Other platforms</a>
-        <span class="version" id="version">Free and open source, for Windows, macOS and Linux.</span>
+      <!-- Without JS every link opens the latest release; the script swaps in the exact files. -->
+      <div class="cta" id="cta">
+        <div class="dl mac main">
+          <a class="btn" id="dl-mac" href="https://github.com/Hardik500/cadence/releases/latest">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+            Download for macOS
+          </a>
+          <span class="meta" id="meta-mac">.dmg · Apple Silicon and Intel</span>
+        </div>
+        <div class="dl win">
+          <a class="btn" id="dl-win" href="https://github.com/Hardik500/cadence/releases/latest">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10M5.5 8.5 10 13l4.5-4.5M4 16.5h12"/></svg>
+            Download for Windows
+          </a>
+          <span class="meta" id="meta-win">.exe installer · Windows 10 and 11</span>
+        </div>
+        <p class="more">
+          <a class="quiet" id="dl-mac-alt" href="https://github.com/Hardik500/cadence/releases/latest" hidden></a>
+          <a class="quiet" id="dl-linux" href="https://github.com/Hardik500/cadence/releases/latest">Linux</a>
+          <a class="quiet" href="#all-downloads" id="all-link">All downloads</a>
+        </p>
       </div>
+      <script>
+        // Before first paint: the visitor's OS goes first and gets the solid button.
+        (function () {
+          var ua = navigator.userAgent, p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+          var win = /Win/i.test(p + ua), mac = !win && /Mac/i.test(p + ua) && !/iPhone|iPad|iPod/.test(ua);
+          if (win) {
+            document.getElementById("cta").classList.add("win-first");
+            document.querySelector(".dl.mac").classList.remove("main");
+            document.querySelector(".dl.win").classList.add("main");
+          }
+          window.cadenceOS = win ? "windows" : mac ? "mac" : /Linux|X11/i.test(p + ua) && !/Android/i.test(ua) ? "linux" : null;
+        })();
+      </script>
     </div>
   </header>
 
@@ -297,6 +334,13 @@
         <p class="lede">The song's title and artist go to LRCLIB to find lyrics. Audio is only used if you turn listening on, and recordings are never saved. Lyrics are cached on your computer. <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Read the full privacy notes</a>.</p>
       </div>
       <div>
+        <details id="all-downloads">
+          <summary>All downloads and file types</summary>
+          <p>Every link below is the latest release. Not sure? Mac: the .dmg. Windows: the installer (.exe). Linux: the AppImage runs anywhere; .deb and .rpm install like any package.</p>
+          <ul class="assets" id="asset-list">
+            <li><a href="https://github.com/Hardik500/cadence/releases/latest">Open the latest release on GitHub</a></li>
+          </ul>
+        </details>
         <details>
           <summary>Windows says "Windows protected your PC"</summary>
           <p>Cadence isn't code-signed yet (a certificate costs money every year), so SmartScreen warns you the first time you open it. Click More info, then Run anyway. It only asks once. The installers are built from the public source code by GitHub Actions.</p>
@@ -547,29 +591,103 @@
       document.addEventListener("visibilitychange", function () { document.hidden ? stop() : start(); });
     })();
 
-    // ---- Download button: the installer for this OS from the latest release.
+    // ---- Downloads: always the latest release.
+    // Links without JS (and when the API fails) open the latest release page,
+    // which can never go stale. With the API, each button gets the exact file:
+    // a stable-named copy via /releases/latest/download/<name> when the release
+    // has one (added by the release workflow from 0.1.9 on), otherwise the
+    // file's own link from the latest release.
     (function () {
-      var ua = navigator.userAgent, plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
-      var os = /Win/i.test(plat + ua) ? "windows" : /Mac/i.test(plat + ua) && !/iPhone|iPad/.test(ua) ? "mac" : /Linux|X11/i.test(plat + ua) && !/Android/i.test(ua) ? "linux" : null;
-      if (!os) return;
-      var names = { windows: "Windows", mac: "macOS", linux: "Linux" };
-      var pick = {
-        windows: function (n) { return /x64-setup\.exe$/.test(n); },
-        mac: function (n) { return /universal\.dmg$/.test(n); },
-        linux: function (n) { return /\.AppImage$/.test(n); }
-      }[os];
-      var btn = document.getElementById("download");
-      document.getElementById("download-label").textContent = "Download for " + names[os];
-      fetch("https://api.github.com/repos/Hardik500/cadence/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (rel) {
-          if (!rel) return;
-          var a = (rel.assets || []).filter(function (x) { return pick(x.name); })[0];
-          if (!a) return;
-          btn.href = a.browser_download_url;
-          document.getElementById("version").textContent = "Version " + rel.tag_name.replace(/^v/, "") + " · " + Math.max(1, Math.round(a.size / 1e6)) + " MB · free and open source";
+      var REPO = "Hardik500/cadence", PAGE = "https://github.com/" + REPO + "/releases/latest";
+      var KINDS = [
+        { id: "mac", re: /universal\.dmg$/i, stable: "Cadence-macos-universal.dmg", label: "macOS (Apple Silicon and Intel)", type: ".dmg" },
+        { id: "macArm", re: /(aarch64|arm64)\.dmg$/i, stable: "Cadence-macos-arm64.dmg", label: "macOS, Apple Silicon", type: ".dmg" },
+        { id: "macIntel", re: /(x64|x86_64)\.dmg$/i, stable: "Cadence-macos-x64.dmg", label: "macOS, Intel", type: ".dmg" },
+        { id: "win", re: /x64-setup\.exe$/i, stable: "Cadence-windows-x64-setup.exe", label: "Windows installer", type: ".exe" },
+        { id: "msi", re: /\.msi$/i, stable: "Cadence-windows-x64.msi", label: "Windows installer for IT (MSI)", type: ".msi" },
+        { id: "appimage", re: /\.AppImage$/i, stable: "Cadence-linux-x86_64.AppImage", label: "Linux, any distro", type: "AppImage" },
+        { id: "deb", re: /\.deb$/i, stable: "Cadence-linux-amd64.deb", label: "Linux, Debian and Ubuntu", type: ".deb" },
+        { id: "rpm", re: /\.rpm$/i, stable: "Cadence-linux-x86_64.rpm", label: "Linux, Fedora and openSUSE", type: ".rpm" }
+      ];
+      function mb(n) { return n >= 1e6 ? Math.round(n / 1e6) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB"; }
+
+      // One file per kind: the stable-named copy if the release has it.
+      function resolve(rel) {
+        var out = {}, names = {};
+        rel.assets.forEach(function (a) { names[a.name] = a; });
+        KINDS.forEach(function (k) {
+          var stable = names[k.stable];
+          var own = rel.assets.filter(function (a) { return k.re.test(a.name) && a.name !== k.stable && !/^Cadence-(macos|windows|linux)-/.test(a.name); })[0];
+          var a = stable || own;
+          if (a) out[k.id] = { url: stable ? "https://github.com/" + REPO + "/releases/latest/download/" + k.stable : a.url, size: a.size, kind: k };
+        });
+        return out;
+      }
+
+      function apply(rel) {
+        var f = resolve(rel), v = rel.tag;
+        var meta = function (id, text) { document.getElementById(id).textContent = text; };
+        // macOS: one universal build, or the right one for this Mac with the other as a link.
+        macArch(function (arch) {
+          var main = f.mac || (arch === "x86" ? f.macIntel || f.macArm : f.macArm || f.macIntel);
+          if (main) {
+            document.getElementById("dl-mac").href = main.url;
+            meta("meta-mac", v + " · .dmg · " + mb(main.size) + (main.kind.id === "mac" ? " · Apple Silicon and Intel" : main.kind.id === "macArm" ? " · Apple Silicon" : " · Intel"));
+          }
+          var other = !f.mac && main && (main === f.macArm ? f.macIntel : f.macArm);
+          var alt = document.getElementById("dl-mac-alt");
+          if (other) { alt.href = other.url; alt.textContent = other === f.macIntel ? "Intel Mac?" : "Apple Silicon Mac?"; alt.hidden = false; }
+        });
+        if (f.win) {
+          document.getElementById("dl-win").href = f.win.url;
+          meta("meta-win", v + " · .exe installer · " + mb(f.win.size));
+        }
+        var linux = document.getElementById("dl-linux");
+        if (f.appimage || f.deb || f.rpm) linux.href = "#all-downloads"; else linux.hidden = true;
+        // The full list in the FAQ.
+        var list = document.getElementById("asset-list"), html = "";
+        KINDS.forEach(function (k) {
+          var a = f[k.id];
+          if (a) html += '<li><a href="' + a.url + '">' + k.label + '</a><span>' + k.type + " · " + mb(a.size) + "</span></li>";
+        });
+        if (html) list.innerHTML = html + '<li><a href="' + PAGE + '">Release notes and all files for ' + v + "</a></li>";
+      }
+
+      // Apple Silicon or Intel, where the browser will say; null if unknown.
+      function macArch(cb) {
+        if (window.cadenceOS !== "mac") return cb(null);
+        var d = navigator.userAgentData;
+        if (d && d.getHighEntropyValues) return d.getHighEntropyValues(["architecture"]).then(function (v) { cb(v.architecture === "arm" ? "arm" : v.architecture === "x86" ? "x86" : null); }, function () { cb(null); });
+        try {
+          var gl = document.createElement("canvas").getContext("webgl"), ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+          var r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "";
+          cb(/Apple M\d/.test(r) ? "arm" : /Intel|AMD|Radeon/i.test(r) ? "x86" : null);
+        } catch (e) { cb(null); }
+      }
+
+      // One API call per tab session (the API allows 60 an hour per visitor).
+      var KEY = "cadence-latest-release";
+      try { var hit = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (e) { hit = null; }
+      if (hit && Date.now() - hit.at < 30 * 60 * 1000) return apply(hit.rel);
+      fetch("https://api.github.com/repos/" + REPO + "/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+        .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+        .then(function (j) {
+          if (j.draft || j.prerelease || !j.assets) throw new Error("not a release");
+          var rel = { tag: j.tag_name, assets: j.assets.map(function (a) { return { name: a.name, size: a.size, url: a.browser_download_url }; }) };
+          try { sessionStorage.setItem(KEY, JSON.stringify({ at: Date.now(), rel: rel })); } catch (e) {}
+          apply(rel);
         })
-        .catch(function () {});
+        .catch(function () { /* the links already open the latest release page */ });
+    })();
+
+    // The hero's "All downloads" opens that answer.
+    (function () {
+      var d = document.getElementById("all-downloads");
+      function open() { if (location.hash === "#all-downloads") d.open = true; }
+      window.addEventListener("hashchange", open);
+      document.getElementById("all-link").addEventListener("click", function () { d.open = true; });
+      document.getElementById("dl-linux").addEventListener("click", function () { if (this.getAttribute("href") === "#all-downloads") d.open = true; });
+      open();
     })();
 
     // ---- Demo video: load and play only once it's on screen.
