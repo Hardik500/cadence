@@ -161,6 +161,11 @@ impl Ring {
         self.inner.lock().unwrap().error = Some(e.into());
     }
 
+    /// The capture recovered (a new stream is open), even if nothing plays yet.
+    pub fn clear_error(&self) {
+        self.inner.lock().unwrap().error = None;
+    }
+
     pub fn clear(&self) {
         let mut g = self.inner.lock().unwrap();
         g.samples.clear();

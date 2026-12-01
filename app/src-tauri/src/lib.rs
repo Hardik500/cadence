@@ -128,7 +128,7 @@ fn start_capture(
         log::info!("song detection: media session only; no audio capture");
         return (None, Arc::new(NoAudio));
     }
-    match Capture::start(input) {
+    match Capture::start_or_retry(input) {
         Ok(c) => {
             let s = c.source();
             (Some(c), s)

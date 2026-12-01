@@ -56,7 +56,7 @@ now opt-in.
 | `cadence-core` | Domain types, the `Recognizer`/`LyricsProvider`/`AudioSource` traits, LRC parser, resampler, sync clock, settings, lyrics cache, engine. No network or OS code. | — |
 | `cadence-shazam` | Shazam signature generation (from SongRec, GPL-3) and the HTTP call. | core |
 | `cadence-providers` | AudD, LRCLIB, and the registry that builds chains from settings. Shazam is an optional `shazam` feature. | core, shazam? |
-| `cadence-audio` | Capture via cpal, resampled into a `Ring`; reopens itself when the default device changes. | core |
+| `cadence-audio` | Capture via cpal, resampled into a `Ring`; reopens itself whenever the stream dies or the default device changes (backing off, never giving up; the user only sees a plain "Retrying…" note after ~4 s of failures). | core |
 | `cadence-cli` | Spike and diagnostic tools (`capture`, `recognize`, `offset-test`, `sync-test`, `listen`). | all |
 | `app/src-tauri` | The desktop shell. | core, providers, audio |
 
