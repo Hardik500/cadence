@@ -11,7 +11,38 @@ on:
   workflow_dispatch:
 
 jobs:
+  # One job creates the draft release before any build starts, and every build
+  # uploads into it by id. Letting each build create the release itself raced:
+  # v0.1.9 got two drafts, and the Linux files landed in the wrong one.
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+    steps:
+      - name: Create the draft release (or reuse it on a re-run)
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
+          if [ -z "$id" ]; then
+            gh release create "$TAG" --draft --verify-tag --title "Cadence $TAG" \
+              --notes "See the README for first-launch steps on each OS (the builds are not code-signed)."
+            id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
+          fi
+          test -n "$id"
+          echo "release $id for $TAG"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
+    # On a tag, wait for the release; run by hand, there is none (artifacts only).
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -54,10 +85,8 @@ jobs:
         with:
           projectPath: app
           args: ${{ matrix.args }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: "Cadence ${{ github.ref_name }}"
-          releaseBody: "See the README for first-launch steps on each OS (the builds are not code-signed)."
-          releaseDraft: true
+          # Upload into the release the first job made; empty when run by hand.
+          releaseId: ${{ needs.release.outputs.id }}
 
       - name: Spike CLI (Windows)
         if: runner.os == 'Windows'
@@ -77,7 +106,7 @@ jobs:
 
   publish:
     # Only after every platform built, so a release never ships half its files.
-    needs: build
+    needs: [release, build]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
