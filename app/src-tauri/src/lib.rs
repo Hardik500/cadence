@@ -71,8 +71,6 @@ struct UiState {
     palette: Option<palette::Palette>,
     platform: &'static str,
     detection: DetectionMode,
-    /// Show the one-time "listening is now opt-in" notice.
-    opt_in_notice: bool,
     /// Whether an AudD key is saved (the key itself stays on the Rust side).
     audd_key: bool,
 }
@@ -88,7 +86,6 @@ impl AppState {
             palette: self.palette.lock().unwrap().clone(),
             platform: std::env::consts::OS,
             detection: s.detection.mode,
-            opt_in_notice: s.detection.opt_in_notice,
             audd_key: !s.recognition.audd.api_token.trim().is_empty(),
         }
     }
@@ -237,13 +234,6 @@ async fn set_detection(
 }
 
 #[tauri::command]
-fn dismiss_notice(app: AppHandle, state: State<'_, Arc<AppState>>) {
-    state.settings.lock().unwrap().detection.opt_in_notice = false;
-    state.save();
-    push(&app, &state);
-}
-
-#[tauri::command]
 fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let url = if cfg!(target_os = "macos") {
@@ -321,7 +311,6 @@ async fn apply_detection(
             return Err("Add your AudD API key first.".into());
         }
         s.detection.mode = mode;
-        s.detection.opt_in_notice = false;
         cadence_providers::recognizers(&s)
     };
     state.save();
@@ -631,7 +620,7 @@ pub fn run() {
             // The lyrics cache only exists if an earlier version ran here.
             let settings = paths
                 .as_ref()
-                .map(|p| Settings::load_at_startup(&p.config_file, p.cache_dir.exists()))
+                .map(|p| Settings::load(&p.config_file))
                 .unwrap_or_default();
             let cache = paths
                 .as_ref()
@@ -757,7 +746,6 @@ pub fn run() {
             set_input,
             set_vibe,
             set_detection,
-            dismiss_notice,
             open_privacy_settings
         ])
         .run(tauri::generate_context!())

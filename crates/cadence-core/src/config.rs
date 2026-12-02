@@ -27,13 +27,16 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DetectionMode {
+    /// The default, so Cadence works with no setup: follow what the OS media
+    /// session reports, and listen to identify (and keep in time) whatever it
+    /// doesn't, with Shazam (SongRec's unofficial API), then AudD if it is
+    /// enabled with a key. Saved as "shazam" before 0.1.10.
+    #[default]
+    #[serde(alias = "shazam")]
+    Auto,
     /// Only what the OS media session reports. No audio is captured and no
     /// recognition service is called.
-    #[default]
     MediaSession,
-    /// Also listen, and identify songs with Shazam (SongRec's unofficial
-    /// API), then AudD if it is enabled with a key.
-    Shazam,
     /// Also listen, and identify songs with AudD using the user's own key.
     Audd,
 }
@@ -49,9 +52,6 @@ impl DetectionMode {
 #[serde(default)]
 pub struct DetectionSettings {
     pub mode: DetectionMode,
-    /// Show the one-time "listening is now opt-in" notice. Set for people
-    /// upgrading from a version that listened by default.
-    pub opt_in_notice: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,7 +185,7 @@ impl Default for SyncSettings {
     }
 }
 
-const CURRENT_VERSION: u32 = 4;
+const CURRENT_VERSION: u32 = 5;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -247,24 +247,13 @@ impl Settings {
             // 0.1.1–0.1.3 re-checked every 20 s; audio-only switching needs 10.
             self.sync.recheck_secs = 10;
         }
-        if self.version < 4 {
-            // Up to 0.1.8 Cadence always listened. Listening is opt-in now:
-            // start these users on the media session and tell them once.
-            self.detection.mode = DetectionMode::MediaSession;
-            self.detection.opt_in_notice = true;
+        if self.version == 4 && self.detection.mode == DetectionMode::MediaSession {
+            // 0.1.9 made media-session-only the default (and moved everyone
+            // onto it), which shows nothing on a Mac and nothing for players
+            // that don't report. Automatic is the default again.
+            self.detection.mode = DetectionMode::Auto;
         }
         self.version = CURRENT_VERSION;
-    }
-
-    /// Like [`Settings::load`], but someone who used an older version without
-    /// ever writing a settings file (`used_before`: its cache exists) also gets
-    /// the opt-in notice. A fresh install gets the defaults and no notice.
-    pub fn load_at_startup(path: &std::path::Path, used_before: bool) -> Settings {
-        let mut s = Settings::load(path);
-        if !path.exists() && used_before {
-            s.detection.opt_in_notice = true;
-        }
-        s
     }
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -291,44 +280,49 @@ mod tests {
     }
 
     #[test]
-    fn new_installs_only_read_the_media_session() {
+    fn new_installs_detect_automatically() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Settings::load_at_startup(&dir.path().join("settings.toml"), false);
-        assert_eq!(s.detection.mode, DetectionMode::MediaSession);
-        assert!(!s.detection.mode.listens());
-        assert!(!s.detection.opt_in_notice, "nothing changed for a new user");
+        let s = Settings::load(&dir.path().join("settings.toml"));
+        assert_eq!(s.detection.mode, DetectionMode::Auto);
+        assert!(s.detection.mode.listens());
     }
 
     #[test]
-    fn upgrading_users_stop_listening_and_get_told_once() {
+    fn older_files_move_to_automatic() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
-        // A 0.1.8 file: version 3, no [detection] section.
+        // 0.1.8: version 3, no [detection] section.
         std::fs::write(&p, "version = 3\n[sync]\nnudge_ms = 100\n").unwrap();
-        let mut s = Settings::load_at_startup(&p, true);
-        assert_eq!(s.detection.mode, DetectionMode::MediaSession);
-        assert!(s.detection.opt_in_notice);
+        let s = Settings::load(&p);
+        assert_eq!(s.detection.mode, DetectionMode::Auto);
         assert_eq!(s.sync.nudge_ms, 100);
-        // Dismissing it and choosing to listen sticks.
-        s.detection.opt_in_notice = false;
-        s.detection.mode = DetectionMode::Shazam;
-        s.save(&p).unwrap();
-        let s = Settings::load_at_startup(&p, true);
-        assert_eq!(s.detection.mode, DetectionMode::Shazam);
-        assert!(!s.detection.opt_in_notice);
+        // 0.1.9 put everyone on the media session, with a notice flag.
+        let v4 = "version = 4\n[detection]\nmode = \"media-session\"\nopt_in_notice = true\n";
+        std::fs::write(&p, v4).unwrap();
+        assert_eq!(Settings::load(&p).detection.mode, DetectionMode::Auto);
+        // 0.1.9 listening modes keep working.
+        std::fs::write(&p, "version = 4\n[detection]\nmode = \"shazam\"\n").unwrap();
+        assert_eq!(Settings::load(&p).detection.mode, DetectionMode::Auto);
+        std::fs::write(&p, "version = 4\n[detection]\nmode = \"audd\"\n").unwrap();
+        assert_eq!(Settings::load(&p).detection.mode, DetectionMode::Audd);
     }
 
     #[test]
-    fn users_without_a_settings_file_also_get_the_notice() {
+    fn choosing_media_session_only_sticks() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Settings::load_at_startup(&dir.path().join("settings.toml"), true);
+        let p = dir.path().join("settings.toml");
+        let mut s = Settings::default();
+        s.detection.mode = DetectionMode::MediaSession;
+        s.save(&p).unwrap();
+        let s = Settings::load(&p);
         assert_eq!(s.detection.mode, DetectionMode::MediaSession);
-        assert!(s.detection.opt_in_notice);
+        assert!(!s.detection.mode.listens());
     }
 
     #[test]
     fn modes_are_stored_as_readable_words() {
         let mut s = Settings::default();
+        assert!(toml::to_string(&s).unwrap().contains("mode = \"auto\""));
         s.detection.mode = DetectionMode::MediaSession;
         assert!(
             toml::to_string(&s)

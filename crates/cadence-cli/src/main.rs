@@ -565,7 +565,7 @@ async fn sync_test(
     });
     let mut settings = Settings::default();
     // A recognition test tool: it always listens.
-    settings.detection.mode = DetectionMode::Shazam;
+    settings.detection.mode = DetectionMode::Auto;
     let cfg = EngineConfig {
         lead: 0.0,
         output_latency: 0.0,
@@ -732,7 +732,7 @@ async fn listen(mic: bool) -> Result<(), String> {
     );
     // `listen` is the by-ear tool, whatever the app's detection mode is.
     if !settings.detection.mode.listens() {
-        settings.detection.mode = DetectionMode::Shazam;
+        settings.detection.mode = DetectionMode::Auto;
     }
     let input = if mic {
         AudioInput::Microphone

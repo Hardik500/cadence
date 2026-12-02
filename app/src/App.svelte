@@ -52,8 +52,8 @@
   const noLyrics = $derived(hasSong && !synced && !s?.lyrics?.plain && !s?.lyricsLoading);
   // True during a long instrumental stretch of synced lyrics (set by Lyrics).
   let lyricsQuiet = $state(false);
-  // Media-session mode: nothing is heard, the player alone names the song.
-  const listens = $derived((s?.detection ?? "media-session") !== "media-session");
+  // Media-session-only mode: nothing is heard, the player alone names the song.
+  const listens = $derived((s?.detection ?? "auto") !== "media-session");
   const permissionProblem = $derived(/allowed|permission/i.test(s?.problem ?? ""));
 
   function openSettings() {
@@ -143,7 +143,7 @@
         </div>
         <p class="lead">{phase === "identifying" ? "Listening closely…" : "Play something"}</p>
         {#if !listens && mac}
-          <p class="sub">macOS doesn't tell apps what's playing. Turn on listening to use Cadence here.</p>
+          <p class="sub">macOS doesn't tell apps what's playing. Choose Automatic to use Cadence here.</p>
           <button class="pill" onclick={openSettings}>Song detection…</button>
         {:else if !listens}
           <p class="sub">Cadence follows what your music player reports.</p>
@@ -155,20 +155,6 @@
       </div>
     {/if}
   </section>
-
-  {#if s?.optInNotice && !settingsOpen}
-    <div class="problem notice">
-      {#if compact}
-        <button class="link" onclick={openSettings}>Listening is now opt-in · Song detection…</button>
-      {:else}
-        Listening is now off unless you turn it on. Cadence reads what your player reports; to recognise other audio, choose a listening mode in Song detection.
-      {/if}
-      <span class="row">
-        <button class="link" onclick={openSettings}>Song detection…</button>
-        <button class="link" onclick={() => invoke("dismiss_notice")}>Got it</button>
-      </span>
-    </div>
-  {/if}
 
   {#if s?.problem}
     <div class="problem" title={s.problem}>
@@ -268,10 +254,6 @@
   .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 4px 0 18px; }
 
   .problem { position: relative; z-index: 3; margin: 0 20px 8px; padding: 10px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); font-size: 13px; line-height: 1.4; }
-  .notice .row { display: flex; gap: 14px; margin-top: 6px; }
-  .notice .link { padding: 0; }
-  .compact .notice { white-space: nowrap; }
-  .compact .notice .row { display: none; }
   .link { border: 0; background: none; padding: 0 0 0 6px; text-decoration: underline; cursor: pointer; font-size: 13px; }
 
   .controls { position: absolute; z-index: 3; right: 14px; bottom: 14px; display: flex; gap: 6px; align-items: center; opacity: 0; transform: translateY(4px); transition: opacity 0.25s, transform 0.25s; }
