@@ -370,9 +370,19 @@ fn push(app: &AppHandle, state: &AppState) {
     let _ = app.emit("cadence://state", state.ui());
 }
 
-fn toggle_window(app: &AppHandle) {
+/// Hide the window if it's showing, otherwise show and focus it.
+///
+/// From the tray, "showing" means visible and not minimised: clicking the
+/// tray icon or its menu takes focus from the window, so focus can't be the
+/// test there (it was, and the item could only ever show). From the global
+/// shortcut, focus is untouched, so a visible window that is behind others is
+/// brought forward instead, unless it's pinned on top and so already in view.
+fn toggle_window(app: &AppHandle, from_tray: bool) {
     if let Some(w) = window(app) {
-        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+        let showing = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+        let in_front =
+            from_tray || w.is_focused().unwrap_or(false) || w.is_always_on_top().unwrap_or(false);
+        if showing && in_front {
             let _ = w.hide();
         } else {
             let _ = w.unminimize();
@@ -464,7 +474,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
         .on_menu_event(move |app, e| {
             let st = st.clone();
             match e.id().as_ref() {
-                "toggle" => toggle_window(app),
+                "toggle" => toggle_window(app, true),
                 "detection" => open_settings(app),
                 "src-system" | "src-mic" => {
                     let input = if e.id().as_ref() == "src-mic" {
@@ -516,7 +526,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
             } = e
                 && !cfg!(target_os = "macos")
             {
-                toggle_window(tray.app_handle());
+                toggle_window(tray.app_handle(), true);
             }
         })
         .build(app)?;
@@ -610,7 +620,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _sc: &Shortcut, e| {
                     if e.state() == ShortcutState::Pressed {
-                        toggle_window(app);
+                        toggle_window(app, false);
                     }
                 })
                 .build(),
