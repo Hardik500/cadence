@@ -30,8 +30,8 @@ web view only draws what it's told.
 
 | Mode | Audio capture | Recognizers |
 | --- | --- | --- |
-| `media-session` (default) | none: no stream is opened | none |
-| `shazam` | loopback or mic | Shazam, then AudD if `recognition.audd.enabled` |
+| `auto` (default; read from `shazam` too) | loopback or mic | Shazam, then AudD if `recognition.audd.enabled` |
+| `media-session` ("Player only") | none: no stream is opened | none |
 | `audd` | loopback or mic | AudD only (needs `api_token`) |
 
 The gate is in two places. The shell (`start_capture`) never opens a capture
@@ -44,10 +44,13 @@ untimed lyrics. Changing mode sends `Command::SetRecognizers` and then
 `Command::SetSource`. Tests: `engine::tests::media_session_mode_*`,
 `turning_listening_off_stops_recognition`, and the registry and config tests.
 
-Settings files from 0.1.8 and earlier (`version` < 4), or an install that has
-a lyrics cache but no settings file, start in `media-session` with
-`opt_in_notice = true`: the window shows a one-time notice that listening is
-now opt-in.
+`auto` is the default so Cadence works with no setup (on a Mac nothing else
+can see what's playing). The engine already puts the player first in a
+listening mode: a reported item is shown at once on the player's timeline and
+audio only confirms it now and then (`player_recheck_every`); songs the player
+doesn't report are identified by ear. 0.1.9 (`version` 4) defaulted to
+`media-session` and moved everyone onto it, so a `version` 4 file in
+`media-session` migrates to `auto`; the old `opt_in_notice` key is ignored.
 
 ## Crates
 
@@ -70,6 +73,10 @@ the response time, so network latency doesn't matter.
 What the window draws: `clock − output_latency + lead + nudge`. Loopback hears
 audio before the speakers, hence `output_latency` (0 for the microphone);
 `lead` lights a line ~150 ms early because reading lags hearing.
+`nudge` is the user's correction for the current song (`Command::Nudge`),
+saved in that song's lyrics cache file (`nudge_ms`) and restored when it is
+adopted again; other songs start at 0. Before 0.2.0 it was one global
+`sync.nudge_ms`, now ignored.
 
 Re-checks (every 10 s when listening by ear, 60 s while the player keeps time) fold small errors into a least-squares fit (offset and
 rate, rate clamped to ±2%); errors over 0.25 s are corrected in one step

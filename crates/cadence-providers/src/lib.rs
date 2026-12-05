@@ -36,10 +36,10 @@ pub fn recognizers(s: &Settings) -> RecognizerChain {
     for id in &r.order {
         match id.as_str() {
             #[cfg(feature = "shazam")]
-            "shazam" if mode == DetectionMode::Shazam && r.shazam.enabled => {
+            "shazam" if mode == DetectionMode::Auto && r.shazam.enabled => {
                 out.push(Arc::new(cadence_shazam::Shazam::new()))
             }
-            // AudD mode uses it whatever `enabled` says; Shazam mode keeps it
+            // AudD mode uses it whatever `enabled` says; automatic mode keeps it
             // as the optional backup it was.
             "audd" if mode == DetectionMode::Audd || (mode.listens() && r.audd.enabled) => {
                 if r.audd.api_token.trim().is_empty() {
@@ -77,9 +77,9 @@ mod tests {
     #[test]
     fn media_session_mode_never_recognizes() {
         let mut s = Settings::default();
+        s.detection.mode = DetectionMode::MediaSession;
         s.recognition.audd.enabled = true;
         s.recognition.audd.api_token = "k".into();
-        assert_eq!(s.detection.mode, DetectionMode::MediaSession);
         assert!(recognizers(&s).is_empty());
     }
 
@@ -94,9 +94,9 @@ mod tests {
     }
 
     #[test]
-    fn shazam_mode_gives_shazam_only() {
+    fn auto_mode_gives_shazam_only() {
         let mut s = Settings::default();
-        s.detection.mode = DetectionMode::Shazam;
+        s.detection.mode = DetectionMode::Auto;
         let c = recognizers(&s);
         let ids: Vec<_> = c.recognizers.iter().map(|r| r.id()).collect();
         assert_eq!(
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn audd_needs_enabling_and_a_token() {
         let mut s = Settings::default();
-        s.detection.mode = DetectionMode::Shazam;
+        s.detection.mode = DetectionMode::Auto;
         s.recognition.audd.enabled = true;
         assert!(!recognizers(&s).recognizers.iter().any(|r| r.id() == "audd"));
         s.recognition.audd.api_token = "k".into();

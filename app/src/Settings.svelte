@@ -6,25 +6,27 @@
   const mac = $derived(s?.platform === "macos");
   const MODES = $derived([
     {
-      id: "media-session",
-      name: "Media session only",
+      id: "auto",
+      name: "Automatic",
       what: mac
-        ? "Reads what your player reports to the system. Nothing is recorded. macOS doesn't share this with apps, so on a Mac this mode can't see what's playing."
-        : "Reads the song and position your player reports to the system. Nothing is recorded or sent anywhere except the title and artist, to LRCLIB.",
+        ? "Listens to what this Mac plays and finds the song. Nothing to set up; macOS asks once for permission."
+        : "Uses what your music player reports, and listens to whatever this computer plays when it doesn't. Nothing to set up.",
     },
     {
-      id: "shazam",
-      name: "Listen + SongRec (unofficial Shazam)",
-      what: "Sends a short audio fingerprint to Shazam's servers through an unofficial API, and the matched song's id to Apple's public lookup. May stop working at any time.",
+      id: "media-session",
+      name: "Player only",
+      what: mac
+        ? "Never listens. macOS doesn't share what's playing with apps, so on a Mac this finds nothing."
+        : "Never listens. Only follows players that report what's playing, like Spotify or a browser tab.",
     },
     {
       id: "audd",
-      name: "Listen + AudD (your own API key)",
-      what: "Sends a few seconds of audio to AudD, a paid service, with your key. The key stays on this computer.",
+      name: "Listen with AudD (your own API key)",
+      what: "Like Automatic, but recognises songs with AudD, a paid service, using your key. The key stays on this computer.",
     },
   ]);
 
-  let mode = $state(s?.detection ?? "media-session");
+  let mode = $state(s?.detection ?? "auto");
   let key = $state("");
   let error = $state("");
   let saving = $state(false);
@@ -51,7 +53,7 @@
 
 <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="detection-title">
   <h2 id="detection-title">Song detection</h2>
-  <p class="intro">How Cadence finds out what's playing. Lyrics always come from LRCLIB.</p>
+  <p class="intro">How Cadence finds out what's playing. Automatic works for most people. Lyrics always come from LRCLIB.</p>
 
   <div class="modes" role="radiogroup" aria-labelledby="detection-title">
     {#each MODES as m}
@@ -59,7 +61,7 @@
         <input type="radio" name="mode" value={m.id} bind:group={mode} />
         <span class="dot" aria-hidden="true"></span>
         <span class="text">
-          <span class="name">{m.name}{#if m.id === "media-session"}<span class="tag">Default</span>{/if}</span>
+          <span class="name">{m.name}{#if m.id === "auto"}<span class="tag">Recommended</span>{/if}</span>
           <span class="what">{m.what}</span>
           {#if m.id === "audd" && mode === "audd"}
             <input
@@ -93,9 +95,10 @@
     flex-direction: column;
     padding: 30px 26px 20px 32px;
     overflow-y: auto;
-    background: rgba(14, 8, 16, 0.72);
-    backdrop-filter: blur(24px) saturate(1.2);
-    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+    /* Fully opaque: WebView2 doesn't always draw backdrop-filter, and a
+       see-through sheet let the screen behind it show through. */
+    background: var(--base);
+    border-radius: inherit;
     animation: fade 0.2s ease both;
   }
   @keyframes fade { from { opacity: 0; } }

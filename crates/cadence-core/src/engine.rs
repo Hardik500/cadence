@@ -68,7 +68,6 @@ pub struct EngineConfig {
     pub output_latency: f64,
     /// Capture-to-ear delay when the source says the output is Bluetooth.
     pub bluetooth_latency: f64,
-    pub nudge: f64,
 }
 
 impl Default for EngineConfig {
@@ -94,7 +93,6 @@ impl Default for EngineConfig {
             lead: 0.15,
             output_latency: 0.03,
             bluetooth_latency: 0.2,
-            nudge: 0.0,
         }
     }
 }
@@ -182,9 +180,9 @@ impl MediaHint {
 pub enum Command {
     /// Forget the song and listen again now.
     Retry,
-    /// Shift timing by this many ms (positive = lyrics earlier).
+    /// Shift this song's timing by this many ms (positive = lyrics earlier).
+    /// Saved with its lyrics and restored when it plays again.
     Nudge(i64),
-    SetNudge(i64),
     /// Swap the audio input (system ⇄ microphone) with its output latency
     /// and its Bluetooth latency, in seconds (both 0 for the microphone).
     SetSource(Arc<dyn AudioSource>, f64, f64),
@@ -231,6 +229,8 @@ struct Current {
     misses: u32,
     /// The player gave no position, and nothing else will: show lyrics untimed.
     untimed: bool,
+    /// The user's timing correction for this song, in seconds.
+    nudge: f64,
 }
 
 pub struct LyricsService {
@@ -406,9 +406,8 @@ impl Engine {
             track: c.map(|c| c.track.clone()),
             lyrics: c.and_then(|c| c.lyrics.clone()),
             lyrics_loading: c.is_some_and(|c| c.lyrics_loading),
-            position: c.map(|c| {
-                c.clock.position(self.secs(now)) - latency + self.cfg.lead + self.cfg.nudge
-            }),
+            position: c
+                .map(|c| c.clock.position(self.secs(now)) - latency + self.cfg.lead + c.nudge),
             rate: if playing {
                 c.map_or(0.0, |c| c.clock.rate())
             } else {
@@ -419,7 +418,7 @@ impl Engine {
             } else {
                 0.0
             },
-            nudge_ms: (self.cfg.nudge * 1000.0).round() as i64,
+            nudge_ms: c.map_or(0, |c| (c.nudge * 1000.0).round() as i64),
             latency_ms: (latency * 1000.0).round() as i64,
             // While the player keeps time a failed audio check changes nothing
             // the user can see, so don't alarm them with it.
@@ -443,8 +442,17 @@ impl Engine {
                     self.on_media(h, now);
                 }
             }
-            Command::Nudge(ms) => self.cfg.nudge += ms as f64 / 1000.0,
-            Command::SetNudge(ms) => self.cfg.nudge = ms as f64 / 1000.0,
+            Command::Nudge(ms) => {
+                // Lyrics timing is per song (the lyrics themselves are what is
+                // off), so the correction is kept with this song's lyrics.
+                if let Some(c) = self.current.as_mut() {
+                    let total = ((c.nudge * 1000.0).round() as i64 + ms).clamp(-5000, 5000);
+                    c.nudge = total as f64 / 1000.0;
+                    if let Some(cache) = &self.lyrics.cache {
+                        cache.set_nudge_ms(&c.track, total);
+                    }
+                }
+            }
             Command::SetSource(s, latency, bluetooth) => {
                 self.source = s;
                 self.cfg.output_latency = latency;
@@ -848,6 +856,7 @@ impl Engine {
             player_offset: 0.0,
             misses: 0,
             untimed: false,
+            nudge: self.lyrics.cache.as_ref().map_or(0, |c| c.nudge_ms(&track)) as f64 / 1000.0,
         });
         self.content_rev += 1;
         self.phase = Phase::Synced;
@@ -1804,12 +1813,18 @@ mod tests {
 
     /// Media-session mode: an empty recognizer chain. Returns the source so
     /// the test can check it was never read.
-    fn player_only_rig() -> (
+    type PlayerRig = (
         Arc<WatchedSource>,
         mpsc::Sender<Command>,
         watch::Receiver<Snapshot>,
         tokio::task::JoinHandle<()>,
-    ) {
+    );
+
+    fn player_only_rig() -> PlayerRig {
+        player_only_rig_with(None)
+    }
+
+    fn player_only_rig_with(cache: Option<LyricsCache>) -> PlayerRig {
         let src = Arc::new(WatchedSource {
             reads: AtomicUsize::new(0),
         });
@@ -1824,13 +1839,50 @@ mod tests {
                 chain: LyricsChain {
                     providers: vec![Arc::new(FakeLyrics)],
                 },
-                cache: None,
+                cache,
             },
         );
         let (cmd, cmd_rx) = mpsc::channel(4);
         let (tx, rx) = watch::channel(engine.snapshot(Instant::now()));
         let h = tokio::spawn(engine.run(cmd_rx, tx));
         (src, cmd, rx, h)
+    }
+
+    #[tokio::test]
+    async fn a_timing_fix_is_per_song_and_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_src, cmd, mut rx, h) = player_only_rig_with(Some(LyricsCache::new(dir.path())));
+        let play = |t: &'static str| {
+            let cmd = cmd.clone();
+            async move {
+                cmd.send(Command::NowPlaying(Some(timed_hint(t, 30.0, true))))
+                    .await
+                    .unwrap()
+            }
+        };
+        play("Song").await;
+        wait_until(&mut rx, "Song's lyrics", |s| {
+            s.lyrics.is_some() && title(s).as_deref() == Some("Song")
+        })
+        .await;
+        cmd.send(Command::Nudge(250)).await.unwrap();
+        wait_until(&mut rx, "nudged", |s| s.nudge_ms == 250).await;
+        // Another song starts in time.
+        play("Other").await;
+        let s = wait_until(&mut rx, "Other's lyrics", |s| {
+            s.lyrics.is_some() && title(s).as_deref() == Some("Other")
+        })
+        .await;
+        assert_eq!(s.nudge_ms, 0);
+        // Back to the first song: its fix comes back.
+        play("Song").await;
+        let s = wait_until(&mut rx, "Song again", |s| {
+            title(s).as_deref() == Some("Song")
+        })
+        .await;
+        assert_eq!(s.nudge_ms, 250);
+        cmd.send(Command::Shutdown).await.unwrap();
+        h.await.unwrap();
     }
 
     #[tokio::test]

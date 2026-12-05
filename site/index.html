@@ -315,12 +315,12 @@
 
     <section class="wrap" id="modes">
       <h2>Song detection modes</h2>
-      <p class="lede">You choose how Cadence finds out what's playing. Change it any time in the app, under Song detection.</p>
+      <p class="lede">Automatic works out of the box, with nothing to set up. You can change it any time in the app, under Song detection.</p>
       <div class="modes">
         <fieldset class="seg" id="seg">
           <legend>Song detection mode</legend>
-          <label><span>Media session only</span><small>Default</small><input type="radio" name="mode" value="media" checked></label>
-          <label><span>Listen with SongRec</span><small>Unofficial Shazam</small><input type="radio" name="mode" value="shazam"></label>
+          <label><span>Automatic</span><small>Default</small><input type="radio" name="mode" value="shazam" checked></label>
+          <label><span>Player only</span><small>Never listens</small><input type="radio" name="mode" value="media"></label>
           <label><span>Listen with AudD</span><small>Your own key</small><input type="radio" name="mode" value="audd"></label>
         </fieldset>
         <div class="panel" id="panel" aria-live="polite"></div>
@@ -331,7 +331,7 @@
       <div>
         <h2>Privacy and questions</h2>
         <p class="lede">No accounts, no telemetry, no ads. Cadence has no server of its own.</p>
-        <p class="lede">The song's title and artist go to LRCLIB to find lyrics. Audio is only used if you turn listening on, and recordings are never saved. Lyrics are cached on your computer. <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Read the full privacy notes</a>.</p>
+        <p class="lede">The song's title and artist go to LRCLIB to find lyrics. Audio is used to recognise songs unless you choose Player only, and recordings are never saved. Lyrics are cached on your computer. <a href="https://github.com/Hardik500/cadence/blob/main/PRIVACY.md">Read the full privacy notes</a>.</p>
       </div>
       <div>
         <details id="all-downloads">
@@ -347,7 +347,7 @@
         </details>
         <details>
           <summary>Does it work on a Mac?</summary>
-          <p>Yes, with listening turned on. macOS doesn't let apps read what's playing, so on a Mac choose Listen with SongRec or Listen with AudD in Song detection, and allow System Audio Recording when asked.</p>
+          <p>Yes. macOS doesn't let apps read what's playing, so on a Mac Cadence listens instead. Allow System Audio Recording when macOS asks, once.</p>
         </details>
         <details>
           <summary>Is it free?</summary>
@@ -714,20 +714,20 @@
     // ---- Detection modes: what each one sends, and where. Matches the app.
     var MODES = {
       media: {
-        name: "Media session only",
-        what: "Reads the song and position your player reports to the system. Nothing is recorded.",
+        name: "Player only",
+        what: "Only reads the song and position your player reports to the system. Nothing is recorded.",
         rows: [["Audio", "Never captured"], ["LRCLIB", "The song's title and artist, to find lyrics"], ["Anywhere else", "Nothing"]],
-        note: "On a Mac this mode can't see what's playing, because macOS doesn't share it with apps. Use a listening mode there."
+        note: "On a Mac this mode can't see what's playing, because macOS doesn't share it with apps. Use Automatic there."
       },
       shazam: {
-        name: "Listen with SongRec (unofficial Shazam)",
-        what: "Also records a few seconds of what's playing, to identify songs your player doesn't report: a game, a video, or music in the room through the mic.",
+        name: "Automatic",
+        what: "Uses what your player reports, and listens to a few seconds of what's playing to identify anything it doesn't report: a game, a video, music in the room through the mic, or anything on a Mac.",
         rows: [["Shazam", "A short audio fingerprint, made on your computer"], ["Apple", "The matched song's id, to look up its length"], ["LRCLIB", "The song's title and artist, to find lyrics"]],
-        note: "Uses Shazam's servers through an unofficial API, the same way SongRec does. It may stop working at any time."
+        note: "Recognition uses Shazam's servers through an unofficial API, the same way SongRec does. It may stop working at any time."
       },
       audd: {
         name: "Listen with AudD (your own API key)",
-        what: "The same as SongRec, but identified by AudD, a paid recognition service, with a key you add in the app.",
+        what: "Like Automatic, but identified by AudD, a paid recognition service, with a key you add in the app.",
         rows: [["AudD", "A few seconds of audio, with your key"], ["LRCLIB", "The song's title and artist, to find lyrics"], ["Your key", "Stays on your computer"]],
         note: "AudD charges for requests. Cadence never pays for or shares a key on your behalf."
       }
@@ -740,7 +740,7 @@
       panel.innerHTML = html + "</dl><p class='warn'>" + m.note + "</p>";
     }
     document.getElementById("seg").addEventListener("change", function (e) { showMode(e.target.value); });
-    showMode("media");
+    showMode("shazam");
   </script>
 </body>
 </html>

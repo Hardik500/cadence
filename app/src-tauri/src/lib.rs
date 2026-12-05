@@ -71,8 +71,6 @@ struct UiState {
     palette: Option<palette::Palette>,
     platform: &'static str,
     detection: DetectionMode,
-    /// Show the one-time "listening is now opt-in" notice.
-    opt_in_notice: bool,
     /// Whether an AudD key is saved (the key itself stays on the Rust side).
     audd_key: bool,
 }
@@ -88,7 +86,6 @@ impl AppState {
             palette: self.palette.lock().unwrap().clone(),
             platform: std::env::consts::OS,
             detection: s.detection.mode,
-            opt_in_notice: s.detection.opt_in_notice,
             audd_key: !s.recognition.audd.api_token.trim().is_empty(),
         }
     }
@@ -186,19 +183,13 @@ async fn retry(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn nudge(delta_ms: i64, state: State<'_, Arc<AppState>>) -> Result<i64, String> {
-    let total = {
-        let mut s = state.settings.lock().unwrap();
-        s.sync.nudge_ms = (s.sync.nudge_ms + delta_ms).clamp(-5000, 5000);
-        s.sync.nudge_ms
-    };
-    state.save();
+async fn nudge(delta_ms: i64, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    // Per song: the engine keeps it with the song's cached lyrics.
     state
         .cmd
-        .send(Command::SetNudge(total))
+        .send(Command::Nudge(delta_ms))
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(total)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -234,13 +225,6 @@ async fn set_detection(
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
     apply_detection(&app, state.inner().clone(), mode, audd_token).await
-}
-
-#[tauri::command]
-fn dismiss_notice(app: AppHandle, state: State<'_, Arc<AppState>>) {
-    state.settings.lock().unwrap().detection.opt_in_notice = false;
-    state.save();
-    push(&app, &state);
 }
 
 #[tauri::command]
@@ -321,7 +305,6 @@ async fn apply_detection(
             return Err("Add your AudD API key first.".into());
         }
         s.detection.mode = mode;
-        s.detection.opt_in_notice = false;
         cadence_providers::recognizers(&s)
     };
     state.save();
@@ -381,9 +364,19 @@ fn push(app: &AppHandle, state: &AppState) {
     let _ = app.emit("cadence://state", state.ui());
 }
 
-fn toggle_window(app: &AppHandle) {
+/// Hide the window if it's showing, otherwise show and focus it.
+///
+/// From the tray, "showing" means visible and not minimised: clicking the
+/// tray icon or its menu takes focus from the window, so focus can't be the
+/// test there (it was, and the item could only ever show). From the global
+/// shortcut, focus is untouched, so a visible window that is behind others is
+/// brought forward instead, unless it's pinned on top and so already in view.
+fn toggle_window(app: &AppHandle, from_tray: bool) {
     if let Some(w) = window(app) {
-        if w.is_visible().unwrap_or(false) && w.is_focused().unwrap_or(false) {
+        let showing = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false);
+        let in_front =
+            from_tray || w.is_focused().unwrap_or(false) || w.is_always_on_top().unwrap_or(false);
+        if showing && in_front {
             let _ = w.hide();
         } else {
             let _ = w.unminimize();
@@ -475,7 +468,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
         .on_menu_event(move |app, e| {
             let st = st.clone();
             match e.id().as_ref() {
-                "toggle" => toggle_window(app),
+                "toggle" => toggle_window(app, true),
                 "detection" => open_settings(app),
                 "src-system" | "src-mic" => {
                     let input = if e.id().as_ref() == "src-mic" {
@@ -527,7 +520,7 @@ fn build_tray(app: &AppHandle, state: &Arc<AppState>) -> tauri::Result<()> {
             } = e
                 && !cfg!(target_os = "macos")
             {
-                toggle_window(tray.app_handle());
+                toggle_window(tray.app_handle(), true);
             }
         })
         .build(app)?;
@@ -621,7 +614,7 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _sc: &Shortcut, e| {
                     if e.state() == ShortcutState::Pressed {
-                        toggle_window(app);
+                        toggle_window(app, false);
                     }
                 })
                 .build(),
@@ -631,7 +624,7 @@ pub fn run() {
             // The lyrics cache only exists if an earlier version ran here.
             let settings = paths
                 .as_ref()
-                .map(|p| Settings::load_at_startup(&p.config_file, p.cache_dir.exists()))
+                .map(|p| Settings::load(&p.config_file))
                 .unwrap_or_default();
             let cache = paths
                 .as_ref()
@@ -642,7 +635,6 @@ pub fn run() {
                 lead: settings.sync.lead_ms as f64 / 1000.0,
                 output_latency: latency_for(settings.audio.input, &settings),
                 bluetooth_latency: bluetooth_latency_for(settings.audio.input, &settings),
-                nudge: settings.sync.nudge_ms as f64 / 1000.0,
                 recheck_every: settings.sync.recheck_secs.max(10) as f64,
                 ..EngineConfig::default()
             };
@@ -757,7 +749,6 @@ pub fn run() {
             set_input,
             set_vibe,
             set_detection,
-            dismiss_notice,
             open_privacy_settings
         ])
         .run(tauri::generate_context!())

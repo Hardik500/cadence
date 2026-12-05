@@ -30,9 +30,9 @@ body:
     attributes:
       label: Song detection mode
       options:
-        - Media session only
-        - Listen + SongRec (unofficial Shazam)
-        - Listen + AudD (your own API key)
+        - Automatic (default)
+        - Player only
+        - Listen with AudD (your own API key)
         - Not sure
     validations:
       required: true

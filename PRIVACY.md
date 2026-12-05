@@ -9,12 +9,12 @@ where.
 | When | Sent to | What |
 | --- | --- | --- |
 | Always, once per song | [LRCLIB](https://lrclib.net) | The song's title and artist (and its length, when known), to look up lyrics. |
-| Only in *Listen + SongRec* mode | Shazam's servers (unofficial API) | An audio fingerprint of a few seconds of what's playing, made on your computer. Not the audio itself. |
-| Only in *Listen + SongRec* mode | Apple's public lookup (`itunes.apple.com`) and cover-art servers | The matched song's Apple Music id, to get its length; the cover image is downloaded for the window's colours. |
-| Only in *Listen + AudD* mode | [AudD](https://audd.io) | A few seconds of audio, with your own API key. |
+| In *Automatic* mode (the default) | Shazam's servers (unofficial API) | An audio fingerprint of a few seconds of what's playing, made on your computer. Not the audio itself. |
+| In *Automatic* mode (the default) | Apple's public lookup (`itunes.apple.com`) and cover-art servers | The matched song's Apple Music id, to get its length; the cover image is downloaded for the window's colours. |
+| Only in *Listen with AudD* mode | [AudD](https://audd.io) | A few seconds of audio, with your own API key. |
 
-In the default *Media session only* mode, Cadence opens no audio stream at
-all: nothing is recorded, and nothing goes to Shazam, Apple or AudD.
+In *Player only* mode, Cadence opens no audio stream at all: nothing is
+recorded, and nothing goes to Shazam, Apple or AudD.
 
 Each service has its own privacy policy and, like any web service, sees your
 IP address. Cadence sends nothing beyond the above: requests to LRCLIB and

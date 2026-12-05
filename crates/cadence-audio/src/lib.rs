@@ -28,6 +28,17 @@ pub const RING_SECONDS: f64 = 14.0;
 const STABLE: Duration = Duration::from_secs(5);
 /// Failed reopens in a row before the user is told (about 4 s of trying).
 const FAILURES_BEFORE_TELLING: u32 = 3;
+/// How often to check whether the default device moved to another endpoint.
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// An open capture stream and which endpoint it is on.
+struct Opened<S> {
+    stream: S,
+    name: String,
+    /// The endpoint's id, when the platform can tell us which default it
+    /// followed (Windows). Compared against the current default to notice a switch.
+    id: Option<String>,
+}
 
 pub struct Capture {
     ring: Arc<Ring>,
@@ -67,18 +78,28 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("cadence-capture".into())
             .spawn(move || match open(input, r.clone(), reopen.clone()) {
-                Ok((stream, name)) => {
-                    let _ = ready_tx.send(Ok(name.clone()));
-                    supervise(input, &r, ctl_rx, Some((stream, name)), || {
-                        open(input, r.clone(), reopen.clone())
-                    });
+                Ok(o) => {
+                    let _ = ready_tx.send(Ok(o.name.clone()));
+                    supervise(
+                        input,
+                        &r,
+                        ctl_rx,
+                        Some(o),
+                        || open(input, r.clone(), reopen.clone()),
+                        || default_id(input),
+                    );
                 }
                 Err(e) if retry_first => {
                     log::warn!("capture couldn't start ({e}); retrying");
                     let _ = ready_tx.send(Ok(String::new()));
-                    supervise(input, &r, ctl_rx, None, || {
-                        open(input, r.clone(), reopen.clone())
-                    });
+                    supervise(
+                        input,
+                        &r,
+                        ctl_rx,
+                        None,
+                        || open(input, r.clone(), reopen.clone()),
+                        || default_id(input),
+                    );
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -132,32 +153,41 @@ fn backoff(failures: u32) -> Duration {
 }
 
 /// Owns the stream for the life of the capture: whenever it dies or the
-/// device changes, reopen on the current default, backing off while that
-/// keeps failing. Never gives up; returns only on Stop.
+/// default device moves to another endpoint, reopen on the current default,
+/// backing off while that keeps failing. Never gives up; returns only on Stop.
+///
+/// `default_id` names the current default endpoint (None where the platform
+/// can't say); it's checked every [`WATCH_EVERY`] because streams are opened
+/// on the concrete endpoint, which doesn't follow the default by itself.
 fn supervise<S>(
     input: AudioInput,
     ring: &Ring,
     ctl: mpsc::Receiver<Ctl>,
-    opened: Option<(S, String)>,
-    mut open: impl FnMut() -> Result<(S, String), String>,
+    opened: Option<Opened<S>>,
+    mut open: impl FnMut() -> Result<Opened<S>, String>,
+    mut default_id: impl FnMut() -> Option<String>,
 ) {
     let start_failed = opened.is_none();
-    let (mut stream, mut device) = match opened {
-        Some((s, name)) => (Some(s), name),
-        None => (None, String::new()),
+    let (mut stream, mut device, mut id) = match opened {
+        Some(o) => (Some(o.stream), o.name, o.id),
+        None => (None, String::new(), None),
     };
     let mut opened_at = Instant::now();
     let mut failures: u32 = u32::from(start_failed);
     // When set, reopen at this instant.
     let mut due: Option<Instant> = start_failed.then(|| Instant::now() + backoff(failures));
     loop {
-        let msg = match due {
-            None => ctl.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(at) => ctl.recv_timeout(at.saturating_duration_since(Instant::now())),
+        let wait = due.map_or(WATCH_EVERY, |at| {
+            at.saturating_duration_since(Instant::now())
+        });
+        let msg = match ctl.recv_timeout(wait) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => None,
         };
         match msg {
-            Ok(Ctl::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(Ctl::Reopen) => {
+            Some(Ctl::Stop) => return,
+            Some(Ctl::Reopen) => {
                 // Already scheduled: this is part of the same burst.
                 if due.is_some() {
                     continue;
@@ -175,15 +205,26 @@ fn supervise<S>(
                 }
                 due = Some(Instant::now() + backoff(failures));
             }
-            Err(RecvTimeoutError::Timeout) => {
+            // Nothing due: just see whether the default moved elsewhere.
+            None if due.is_none() => {
+                let Some(current) = id.as_ref() else { continue };
+                if let Some(now) = default_id().filter(|now| now != current) {
+                    log::info!("default output changed to {now}; following it");
+                    stream = None;
+                    failures = 0;
+                    due = Some(Instant::now() + backoff(0));
+                }
+            }
+            None => {
                 due = None;
                 match open() {
-                    Ok((s, name)) => {
-                        log::info!("capture reopened on {name}");
+                    Ok(o) => {
+                        log::info!("capture reopened on {}", o.name);
                         ring.clear_error();
-                        stream = Some(s);
+                        stream = Some(o.stream);
                         opened_at = Instant::now();
-                        device = name;
+                        device = o.name;
+                        id = o.id;
                     }
                     Err(e) => {
                         failures += 1;
@@ -253,6 +294,7 @@ fn pick_device(
     match input {
         AudioInput::Microphone => {
             let d = host.default_input_device().ok_or("No microphone found")?;
+            let d = concrete(host, d);
             let c = d
                 .default_input_config()
                 .map_err(|e| format!("Microphone unavailable: {e}"))?;
@@ -289,6 +331,7 @@ fn pick_device(
                 let d = host
                     .default_output_device()
                     .ok_or("No output device found")?;
+                let d = concrete(host, d);
                 let c = d
                     .default_output_config()
                     .map_err(|e| format!("Can't open system audio: {e}"))?;
@@ -298,11 +341,61 @@ fn pick_device(
     }
 }
 
+/// On Windows, swap cpal's "whatever is the default" device for the endpoint
+/// that is the default right now.
+///
+/// cpal's default-device handle activates through ActivateAudioInterfaceAsync
+/// and watches for default changes with a callback that initialises COM as
+/// single-threaded on a Windows thread-pool thread. After a speaker switch
+/// that can leave pool threads in the wrong COM mode, and then every activation
+/// fails with RPC_E_CHANGED_MODE until the app restarts (seen 2026-12-05). A concrete endpoint
+/// opens with a plain IMMDevice::Activate, and `supervise` follows the
+/// default itself.
+fn concrete(host: &cpal::Host, default: cpal::Device) -> cpal::Device {
+    #[cfg(windows)]
+    {
+        let Ok(want) = default.id() else {
+            return default;
+        };
+        let all = if default.supports_output() {
+            host.output_devices()
+        } else {
+            host.input_devices()
+        };
+        if let Some(d) = all
+            .ok()
+            .and_then(|mut ds| ds.find(|d| d.id().is_ok_and(|i| i == want)))
+        {
+            return d;
+        }
+        default
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = host;
+        default
+    }
+}
+
+/// The id of the current default endpoint for `input`, where we open
+/// concrete endpoints and so must follow the default ourselves (Windows).
+fn default_id(input: AudioInput) -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let h = host();
+    let d = match input {
+        AudioInput::System => h.default_output_device(),
+        AudioInput::Microphone => h.default_input_device(),
+    }?;
+    d.id().ok().map(|i| i.to_string())
+}
+
 fn open(
     input: AudioInput,
     ring: Arc<Ring>,
     ctl: mpsc::Sender<Ctl>,
-) -> Result<(cpal::Stream, String), String> {
+) -> Result<Opened<cpal::Stream>, String> {
     let host = host();
     let (device, cfg) = pick_device(input, &host)?;
     let name = describe(&device);
@@ -326,7 +419,10 @@ fn open(
     stream
         .play()
         .map_err(|e| format!("Couldn't start capture on {name}: {e}"))?;
-    Ok((stream, name))
+    let id = cfg!(windows)
+        .then(|| device.id().ok().map(|i| i.to_string()))
+        .flatten();
+    Ok(Opened { stream, name, id })
 }
 
 fn build<T>(
@@ -402,8 +498,11 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// Runs `supervise` with a scripted opener: `true` opens a fake stream,
-    /// `false` (or running out of script) fails like WASAPI does.
+    /// Runs `supervise` with a scripted opener: `true` opens a fake stream on
+    /// whatever `default` holds, `false` (or running out of script) fails like
+    /// WASAPI does. Returns the control channel, the ring, the open-attempt
+    /// counter, the settable default endpoint id and the thread.
+    #[allow(clippy::type_complexity)]
     fn harness(
         script: Vec<bool>,
         start_open: bool,
@@ -411,24 +510,43 @@ mod tests {
         mpsc::Sender<Ctl>,
         Arc<Ring>,
         Arc<AtomicUsize>,
+        Arc<std::sync::Mutex<String>>,
         JoinHandle<()>,
     ) {
         let ring = Arc::new(Ring::new(1.0));
         let (tx, rx) = mpsc::channel();
         let tries = Arc::new(AtomicUsize::new(0));
-        let (r, t) = (ring.clone(), tries.clone());
+        let default = Arc::new(std::sync::Mutex::new("speaker-1".to_string()));
+        let (r, t, d1, d2) = (
+            ring.clone(),
+            tries.clone(),
+            default.clone(),
+            default.clone(),
+        );
         let h = std::thread::spawn(move || {
             let mut script = script.into_iter();
-            let opened = start_open.then(|| ((), "Speaker".to_string()));
-            supervise(AudioInput::System, &r, rx, opened, || {
-                t.fetch_add(1, Ordering::SeqCst);
-                match script.next() {
-                    Some(true) => Ok(((), "Speaker".to_string())),
-                    _ => Err("OS Error -2004287485".to_string()),
-                }
-            });
+            let fake = |id: String| Opened {
+                stream: (),
+                name: "Speaker".to_string(),
+                id: Some(id),
+            };
+            let opened = start_open.then(|| fake("speaker-1".into()));
+            supervise(
+                AudioInput::System,
+                &r,
+                rx,
+                opened,
+                || {
+                    t.fetch_add(1, Ordering::SeqCst);
+                    match script.next() {
+                        Some(true) => Ok(fake(d1.lock().unwrap().clone())),
+                        _ => Err("OS Error -2004287485".to_string()),
+                    }
+                },
+                || Some(d2.lock().unwrap().clone()),
+            );
         });
-        (tx, ring, tries, h)
+        (tx, ring, tries, default, h)
     }
 
     fn ms(n: u64) {
@@ -446,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_dead_stream_is_reopened_once_per_burst() {
-        let (tx, ring, t, h) = harness(vec![true], true);
+        let (tx, ring, t, _, h) = harness(vec![true], true);
         for _ in 0..5 {
             tx.send(Ctl::Reopen).unwrap();
         }
@@ -461,7 +579,7 @@ mod tests {
     fn keeps_retrying_tells_the_user_plainly_then_recovers() {
         // The stream dies right after opening, so it counts as one failure:
         // reopens at 0.5 s and 1.5 s fail, the one at 3.5 s succeeds.
-        let (tx, ring, t, h) = harness(vec![false, false, true], true);
+        let (tx, ring, t, _, h) = harness(vec![false, false, true], true);
         tx.send(Ctl::Reopen).unwrap();
         ms(1000);
         assert_eq!(t.load(Ordering::SeqCst), 1);
@@ -479,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_failed_start_retries_in_the_background() {
-        let (tx, ring, t, h) = harness(vec![true], false);
+        let (tx, ring, t, _, h) = harness(vec![true], false);
         ms(800);
         assert_eq!(t.load(Ordering::SeqCst), 1);
         assert_eq!(ring.error(), None);
@@ -489,7 +607,7 @@ mod tests {
 
     #[test]
     fn stop_interrupts_a_pending_retry() {
-        let (tx, _ring, t, h) = harness(vec![], true);
+        let (tx, _ring, t, _, h) = harness(vec![], true);
         tx.send(Ctl::Reopen).unwrap();
         ms(50);
         let at = Instant::now();
@@ -497,5 +615,20 @@ mod tests {
         h.join().unwrap();
         assert!(at.elapsed() < Duration::from_millis(200));
         assert_eq!(t.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn follows_the_default_to_a_new_speaker() {
+        let (tx, ring, t, default, h) = harness(vec![true], true);
+        ms(1200);
+        assert_eq!(t.load(Ordering::SeqCst), 0, "same default: leave it alone");
+        *default.lock().unwrap() = "speaker-2".into();
+        ms(1700);
+        assert_eq!(t.load(Ordering::SeqCst), 1, "reopened on the new default");
+        ms(1200);
+        assert_eq!(t.load(Ordering::SeqCst), 1, "and stays there");
+        assert_eq!(ring.error(), None);
+        tx.send(Ctl::Stop).unwrap();
+        h.join().unwrap();
     }
 }

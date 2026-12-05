@@ -32,7 +32,7 @@ sign-in to any music service.
 ```
 your player ──► OS media session ──► Cadence ──► LRCLIB ──► lyrics, in time
  (title, artist, position)                  (title + artist)
-                     optional: listen ──► Shazam (SongRec) or AudD
+              when it isn't reported: listen ──► Shazam (SongRec) or AudD
 ```
 
 - **Player first.** Your player already tells the system what it's playing
@@ -43,10 +43,11 @@ your player ──► OS media session ──► Cadence ──► LRCLIB ──
   database of time-stamped lyrics. When several uploads disagree, Cadence uses
   the timing most of them agree on; lyrics timed for a different version
   (unplugged, live, remix) are shown untimed rather than wrong.
-- **Listening (optional, off by default).** If you turn it on, Cadence also
-  fingerprints a few seconds of audio to identify songs your player doesn't
-  report (a game, a video, music in the room through the mic) and to fine-tune
-  timing to a few milliseconds. Slowed and sped-up versions are followed at
+- **Listening, automatically.** Cadence also fingerprints a few seconds of
+  audio to identify songs your player doesn't report (a game, a video, music
+  in the room through the mic, anything on a Mac) and to fine-tune timing to a
+  few milliseconds. It's on by default so nothing needs setting up; choose
+  *Player only* in Song detection to turn it off. Slowed and sped-up versions are followed at
   their own speed.
 - A local clock keeps the highlighted line on the beat, compensates for
   Bluetooth delay, and quietly re-checks itself.
@@ -56,19 +57,21 @@ CI on every release but have had less real-world use.
 
 ## Song detection modes
 
-Choose in the window (the sliders button, or tray → **Song Detection…**):
+Nothing to set up: the default works out of the box. To change it, use the
+sliders button in the window, or tray → **Song Detection…**:
 
 | Mode | What it does | What leaves your computer |
 | --- | --- | --- |
-| **Media session only** (default) | Reads the song and position your player reports to the system. No audio is recorded. | The song's title and artist, to LRCLIB. |
-| **Listen + SongRec (unofficial Shazam)** | Also records a few seconds of what's playing and identifies it. | Also: an audio fingerprint to Shazam through an unofficial API (may stop working at any time), and the matched song's id to Apple's public lookup for its length. |
-| **Listen + AudD (your own API key)** | The same, using [AudD](https://audd.io), a paid service, with your key. | Also: a few seconds of audio to AudD. |
+| **Automatic** (default) | Uses what your player reports, and listens to a few seconds of what's playing to identify anything it doesn't report and to keep timing exact. | The song's title and artist, to LRCLIB; an audio fingerprint to Shazam through an unofficial API (from SongRec; may stop working at any time), and the matched song's id to Apple's public lookup for its length. |
+| **Player only** | Only reads the song and position your player reports to the system. No audio is recorded. | The song's title and artist, to LRCLIB. |
+| **Listen with AudD (your own API key)** | Like Automatic, using [AudD](https://audd.io), a paid service, with your key. | Also: a few seconds of audio to AudD. |
 
 macOS doesn't let apps read what's playing (Apple closed that API in macOS
-15.4), so on a Mac, Cadence needs one of the listening modes.
+15.4), so on a Mac, Cadence listens; macOS asks once for permission to record
+system audio.
 
-Upgrading from 0.1.8 or earlier? Those versions always listened. Cadence now
-starts in *Media session only* and says so once; switch back in Song detection.
+Upgrading from 0.1.9? It started everyone in *Media session only*; Cadence
+moves you back to *Automatic*. Pick *Player only* if you want no listening.
 
 ## Install
 
@@ -96,7 +99,8 @@ Play music, and Cadence shows the lyrics in a few seconds. The rest of the app:
 - **Tray / menu-bar icon:** show or hide the window, Song Detection, what to
   listen to in a listening mode (*This Computer* or *Music Around Me* through
   the mic), Keep on Top, Compact, and quit. Closing the window only hides it.
-- **Hover the window** for Keep on Top, Compact, and the timing nudge.
+- **Hover the window** for Keep on Top, Compact, and the timing nudge. A
+  timing fix applies to that song only and is remembered for next time.
 - **Keys:** `[` and `]` shift the lyrics 50 ms earlier or later (remembered).
   `Ctrl+Alt+L` (`⌘⌥L` on a Mac) shows or hides Cadence from anywhere.
 
@@ -123,7 +127,6 @@ endpoint = "https://api.audd.io/"
 lead_ms = 150                    # light each line slightly early
 output_latency_ms = 30           # wired and built-in outputs
 bluetooth_latency_ms = 200       # used instead when the output is Bluetooth
-nudge_ms = 0                     # what [ and ] change
 recheck_secs = 10                # audio-only; 60 s while the player keeps time
 ```
 
@@ -143,9 +146,9 @@ services below, and only for the reason given. Full details in
 
 - **Always:** the song's title and artist (and length, when known) go to
   [LRCLIB](https://lrclib.net) to look up lyrics.
-- **Only if you turn listening on:** an audio fingerprint goes to Shazam
-  (*SongRec* mode) or a few seconds of audio go to AudD with your key (*AudD*
-  mode). In SongRec mode, the matched song's Apple Music id goes to Apple's
+- **Unless you choose *Player only*:** an audio fingerprint goes to Shazam
+  (*Automatic*, the default) or a few seconds of audio go to AudD with your key
+  (*AudD* mode). In Automatic mode, the matched song's Apple Music id goes to Apple's
   public lookup, and its cover art is downloaded from Apple's servers.
   Fingerprints are made on your computer; recordings are never saved.
 - **On your computer:** lyrics are cached in `%LOCALAPPDATA%\Cadence\Cadence\cache\lyrics`

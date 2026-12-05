@@ -50,10 +50,8 @@
   // A song is on screen, so "listen again" has something to replace.
   const hasSong = $derived((phase === "synced" || phase === "paused") && !!s?.track);
   const noLyrics = $derived(hasSong && !synced && !s?.lyrics?.plain && !s?.lyricsLoading);
-  // True during a long instrumental stretch of synced lyrics (set by Lyrics).
-  let lyricsQuiet = $state(false);
-  // Media-session mode: nothing is heard, the player alone names the song.
-  const listens = $derived((s?.detection ?? "media-session") !== "media-session");
+  // Media-session-only mode: nothing is heard, the player alone names the song.
+  const listens = $derived((s?.detection ?? "auto") !== "media-session");
   const permissionProblem = $derived(/allowed|permission/i.test(s?.problem ?? ""));
 
   function openSettings() {
@@ -117,10 +115,10 @@
 
   <section class="stage">
     {#if hasSong}
-      <Ambient active={noLyrics || (synced && lyricsQuiet)} paused={phase === "paused"} {compact} level={s?.level ?? 0} song={s.track.title} />
+      <Ambient active={noLyrics} paused={phase === "paused"} {compact} level={s?.level ?? 0} song={s.track.title} />
     {/if}
     {#if (phase === "synced" || phase === "paused") && synced}
-      <Lyrics {lines} {pos} {compact} bind:ambient={lyricsQuiet} />
+      <Lyrics {lines} {pos} {compact} />
     {:else if (phase === "synced" || phase === "paused") && s?.lyrics?.plain}
       <div class="plain">
         <p class="note">These lyrics aren't timed, so they won't scroll by themselves.</p>
@@ -143,7 +141,7 @@
         </div>
         <p class="lead">{phase === "identifying" ? "Listening closely…" : "Play something"}</p>
         {#if !listens && mac}
-          <p class="sub">macOS doesn't tell apps what's playing. Turn on listening to use Cadence here.</p>
+          <p class="sub">macOS doesn't tell apps what's playing. Choose Automatic to use Cadence here.</p>
           <button class="pill" onclick={openSettings}>Song detection…</button>
         {:else if !listens}
           <p class="sub">Cadence follows what your music player reports.</p>
@@ -155,20 +153,6 @@
       </div>
     {/if}
   </section>
-
-  {#if s?.optInNotice && !settingsOpen}
-    <div class="problem notice">
-      {#if compact}
-        <button class="link" onclick={openSettings}>Listening is now opt-in · Song detection…</button>
-      {:else}
-        Listening is now off unless you turn it on. Cadence reads what your player reports; to recognise other audio, choose a listening mode in Song detection.
-      {/if}
-      <span class="row">
-        <button class="link" onclick={openSettings}>Song detection…</button>
-        <button class="link" onclick={() => invoke("dismiss_notice")}>Got it</button>
-      </span>
-    </div>
-  {/if}
 
   {#if s?.problem}
     <div class="problem" title={s.problem}>
@@ -239,7 +223,7 @@
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; animation: rise 0.6s ease both; }
   .now img { width: 40px; height: 40px; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); }
   .title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .artist { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .artist { font-size: 13px; opacity: 0.62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 
   .caption { margin-left: auto; display: flex; gap: 2px; opacity: 0; transition: opacity 0.2s; }
@@ -264,14 +248,11 @@
   @keyframes pulse { 0%, 100% { transform: scaleY(0.6); } 50% { transform: scaleY(2.4); } }
 
   .plain { height: 100%; overflow-y: auto; padding: 8px 32px 64px; user-select: text; -webkit-mask: linear-gradient(transparent, #000 4%, #000 88%, transparent); mask: linear-gradient(transparent, #000 4%, #000 88%, transparent); }
-  .plain p { margin: 0 0 8px; font-size: 22px; font-weight: 700; line-height: 1.22; color: rgba(255, 255, 255, 0.86); }
-  .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 4px 0 18px; }
+  /* Opacity, not a translucent colour, so overlapping glyphs don't show seams. */
+  .plain p { margin: 0 0 8px; font-size: 22px; font-weight: 700; line-height: 1.22; color: #fff; opacity: 0.86; }
+  .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); opacity: 1; margin: 4px 0 18px; }
 
   .problem { position: relative; z-index: 3; margin: 0 20px 8px; padding: 10px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); font-size: 13px; line-height: 1.4; }
-  .notice .row { display: flex; gap: 14px; margin-top: 6px; }
-  .notice .link { padding: 0; }
-  .compact .notice { white-space: nowrap; }
-  .compact .notice .row { display: none; }
   .link { border: 0; background: none; padding: 0 0 0 6px; text-decoration: underline; cursor: pointer; font-size: 13px; }
 
   .controls { position: absolute; z-index: 3; right: 14px; bottom: 14px; display: flex; gap: 6px; align-items: center; opacity: 0; transform: translateY(4px); transition: opacity 0.25s, transform 0.25s; }

@@ -2,10 +2,10 @@
   // Synced lyrics: the current line sits at ~40% height and the list glides
   // to it. Lines further from the current one are dimmer and softer. Long
   // instrumental gaps show three filling dots on their own row, in the flow
-  // of the lyrics, so they never sit on top of a line.
-  // `ambient` reports a long instrumental stretch (intro, break, outro) so
-  // the window can show the music visual behind the lyrics.
-  let { lines, pos, compact = false, ambient = $bindable(false) } = $props();
+  // of the lyrics, so they never sit on top of a line. The music visual is
+  // only for songs without lyrics: drawn behind lyrics it read as two
+  // screens at once.
+  let { lines, pos, compact = false } = $props();
 
   let viewport = $state();
   let track = $state();
@@ -35,17 +35,22 @@
     if (next.time - cur.time > 10 && pos - cur.time > 6) return { from: cur.time + 6, to: next.time, at: index };
     return null;
   });
-  const quiet = $derived.by(() => {
-    if (!lines.length) return false;
-    if (index < 0) return lines[0].time - pos > 4;
-    if (index === lines.length - 1) return pos - lines[index].time > 8;
-    if (!gap || gap.to - pos <= 3) return false;
-    return !gap.inline || gap.to - gap.from >= 8;
-  });
-  $effect(() => {
-    ambient = quiet;
-  });
   const progress = $derived(gap ? Math.min(1, Math.max(0, (pos - gap.from) / (gap.to - gap.from))) : 0);
+  // Every long gap keeps its dots row for the whole song, so nothing appears
+  // or vanishes when a gap starts or ends and the lyrics never jump. Only the
+  // active row is lit; the others stay dim like the lines around them.
+  // Compact shows two lines, so there only the active row is drawn.
+  const slots = $derived.by(() => {
+    const out = new Set();
+    if (lines[0] && lines[0].time > 1.5) out.add(-1);
+    for (let i = 0; i + 1 < lines.length; i++) {
+      if (!blank(i) && lines[i + 1].time - lines[i].time > 10) out.add(i);
+    }
+    return out;
+  });
+  const rowOn = (at) => !!gap && !gap.inline && gap.at === at;
+  // Past gaps show full, gaps still to come show empty.
+  const rowProgress = (at) => (rowOn(at) ? progress : at < index ? 1 : 0);
   // Which row to centre: the dots row while waiting, otherwise the current line.
   const anchorKey = $derived(gap && !gap.inline ? `g${gap.at}` : `l${Math.max(index, 0)}`);
 
@@ -69,13 +74,25 @@
 
 <svelte:window onresize={measure} />
 
-{#snippet dots()}
-  <span class="dots" style="--p:{progress}"><i></i><i></i><i></i></span>
+{#snippet dots(p = progress)}
+  <span class="dots" style="--p:{p}"><i></i><i></i><i></i></span>
+{/snippet}
+
+{#snippet gaprow(at)}
+  <div
+    class="gaprow"
+    class:on={rowOn(at)}
+    class:past={at < index && !rowOn(at)}
+    data-k={`g${at}`}
+    style="--d:{Math.min(Math.abs(at + 0.5 - Math.max(index, 0)), 5)}"
+  >
+    {@render dots(rowProgress(at))}
+  </div>
 {/snippet}
 
 <div class="viewport" class:compact bind:this={viewport}>
   <div class="track" bind:this={track} style="transform: translateY({shift}px)">
-    {#if gap && gap.at === -1}<div class="gaprow" data-k="g-1">{@render dots()}</div>{/if}
+    {#if slots.has(-1) && (!compact || rowOn(-1))}{@render gaprow(-1)}{/if}
     {#each lines as l, i (i)}
       {@const d = Math.abs(i - Math.max(index, 0))}
       <p
@@ -83,6 +100,7 @@
         class:on={i === index && !(gap && gap.inline)}
         class:past={i < index}
         class:hidden={compact && (i < index || i > index + 1)}
+        class:gapline={gap && gap.inline && gap.at === i}
         style="--d:{Math.min(d, 5)}"
       >
         {#if blank(i)}
@@ -91,7 +109,7 @@
           {l.text}
         {/if}
       </p>
-      {#if gap && !gap.inline && gap.at === i}<div class="gaprow" data-k={`g${i}`}>{@render dots()}</div>{/if}
+      {#if slots.has(i) && (!compact || rowOn(i))}{@render gaprow(i)}{/if}
     {/each}
   </div>
 </div>
@@ -116,18 +134,26 @@
     line-height: 1.2;
     font-weight: 700;
     letter-spacing: -0.012em;
-    color: rgba(255, 255, 255, calc(0.42 - var(--d) * 0.05));
+    /* Dimmed with opacity, not a translucent colour: glyphs that overlap
+       (Devanagari's headline, Arabic joins) would each be painted at that
+       alpha and show lighter seams where they meet. */
+    color: #fff;
+    opacity: calc(0.42 - var(--d) * 0.05);
     filter: blur(calc(var(--d) * 0.45px));
     transform-origin: left center;
-    transition: color 0.45s ease, filter 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), text-shadow 0.45s ease;
+    transition: opacity 0.45s ease, filter 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), text-shadow 0.45s ease;
   }
-  p.past { color: rgba(255, 255, 255, calc(0.3 - var(--d) * 0.04)); }
+  p.past { opacity: calc(0.3 - var(--d) * 0.04); }
+  p.gapline { opacity: 1; }
   p.on {
-    color: #fff;
+    opacity: 1;
     filter: none;
     transform: scale(1.025);
     text-shadow: 0 0 24px rgba(255, 255, 255, 0.28);
   }
+  .gaprow { opacity: calc(0.42 - var(--d) * 0.05); transition: opacity 0.45s ease; }
+  .gaprow.past { opacity: calc(0.3 - var(--d) * 0.04); }
+  .gaprow.on { opacity: 1; }
   .gaprow { padding: 9px 0; height: calc(1.2em + 18px); font-size: clamp(22px, 6.4vw, 32px); display: flex; align-items: center; }
   .compact p { font-size: 19px; padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .compact .gaprow { font-size: 19px; padding: 3px 0; height: calc(1.2em + 6px); }
