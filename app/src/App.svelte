@@ -156,6 +156,16 @@
     {/if}
   </section>
 
+  {#if s?.listenNotice && !settingsOpen}
+    <div class="problem notice">
+      <span class="msg">If your player doesn't say what's playing, Cadence can listen and identify the song with SongRec, an unofficial Shazam client. Change this anytime.</span>
+      <span class="row">
+        <button class="link" onclick={() => invoke("set_detection", { mode: "media-session", auddToken: null })}>Player only</button>
+        <button class="link" onclick={() => invoke("dismiss_notice")}>Got it</button>
+      </span>
+    </div>
+  {/if}
+
   {#if s?.problem}
     <div class="problem" title={s.problem}>
       {s.problem}
@@ -254,6 +264,14 @@
   .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 4px 0 18px; }
 
   .problem { position: relative; z-index: 3; margin: 0 20px 8px; padding: 10px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); font-size: 13px; line-height: 1.4; }
+  /* Clear of the controls, which appear on hover. */
+  main:not(.compact) .notice { margin-bottom: 54px; }
+  .notice .row { display: flex; gap: 14px; margin-top: 6px; }
+  .notice .link { padding: 0; }
+  /* Compact: the message clamps to the banner's two lines, the buttons sit beside it. */
+  .compact .problem.notice { display: flex; gap: 10px; align-items: center; -webkit-line-clamp: unset; line-clamp: unset; }
+  .compact .notice .msg { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .compact .notice .row { flex-direction: column; gap: 0; margin: 0; white-space: nowrap; }
   .link { border: 0; background: none; padding: 0 0 0 6px; text-decoration: underline; cursor: pointer; font-size: 13px; }
 
   .controls { position: absolute; z-index: 3; right: 14px; bottom: 14px; display: flex; gap: 6px; align-items: center; opacity: 0; transform: translateY(4px); transition: opacity 0.25s, transform 0.25s; }

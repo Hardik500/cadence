@@ -3,7 +3,8 @@
 // without audio: pick a state with ?preview=synced|listening|identifying|
 // notfound|plain|nolyrics|paused|compact|problem
 // (add &compact=1, &paused or &instrumental to combine; &settings opens the
-// detection sheet, &detection=media-session|audd,
+// detection sheet, &notice shows the first-run listening notice,
+// &detection=media-session|audd,
 // &platform=macos).
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -82,10 +83,12 @@ const preview = {
     if (cmd === "set_pinned") (this.pinned = args.pinned), this.emit();
     if (cmd === "set_compact") (this.compact = args.compact), this.emit();
     if (cmd === "set_vibe") this.vibe = args.on;
+    if (cmd === "dismiss_notice") (this.notice = false), this.emit();
     if (cmd === "set_detection") {
       if (args.mode === "audd" && !args.auddToken && !this.auddKey) return Promise.reject("Add your AudD API key first.");
       this.detection = args.mode;
       this.auddKey = this.auddKey || !!args.auddToken;
+      this.notice = false;
       this.emit();
     }
     return Promise.resolve();
@@ -97,6 +100,7 @@ const preview = {
     this.at = Number(q.get("at") || 20);
     this.compact = this.mode === "compact" || this.forceCompact;
     this.detection = q.get("detection") || "auto";
+    this.notice = q.has("notice");
     this.cb = cb;
     this.emit();
     return () => {};
@@ -144,6 +148,7 @@ const preview = {
       palette: { colors: ["#e0566f", "#7d3a8c", "#f0a35e"], light: false },
       platform: q.get("platform") || (navigator.userAgent.includes("Mac") ? "macos" : "windows"),
       detection: this.detection,
+      listenNotice: !!this.notice,
       auddKey: !!this.auddKey,
     });
   },

@@ -71,6 +71,8 @@ struct UiState {
     palette: Option<palette::Palette>,
     platform: &'static str,
     detection: DetectionMode,
+    /// Show the one-time "Cadence can listen" notice.
+    listen_notice: bool,
     /// Whether an AudD key is saved (the key itself stays on the Rust side).
     audd_key: bool,
 }
@@ -86,6 +88,7 @@ impl AppState {
             palette: self.palette.lock().unwrap().clone(),
             platform: std::env::consts::OS,
             detection: s.detection.mode,
+            listen_notice: !s.detection.listen_notice_seen && s.detection.mode.listens(),
             audd_key: !s.recognition.audd.api_token.trim().is_empty(),
         }
     }
@@ -234,6 +237,13 @@ async fn set_detection(
 }
 
 #[tauri::command]
+fn dismiss_notice(app: AppHandle, state: State<'_, Arc<AppState>>) {
+    state.settings.lock().unwrap().detection.listen_notice_seen = true;
+    state.save();
+    push(&app, &state);
+}
+
+#[tauri::command]
 fn open_privacy_settings(app: AppHandle) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let url = if cfg!(target_os = "macos") {
@@ -311,6 +321,8 @@ async fn apply_detection(
             return Err("Add your AudD API key first.".into());
         }
         s.detection.mode = mode;
+        // A mode was chosen: the notice has done its job.
+        s.detection.listen_notice_seen = true;
         cadence_providers::recognizers(&s)
     };
     state.save();
@@ -756,6 +768,7 @@ pub fn run() {
             set_input,
             set_vibe,
             set_detection,
+            dismiss_notice,
             open_privacy_settings
         ])
         .run(tauri::generate_context!())

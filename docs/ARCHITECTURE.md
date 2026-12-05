@@ -51,6 +51,10 @@ audio only confirms it now and then (`player_recheck_every`); songs the player
 doesn't report are identified by ear. 0.1.9 (`version` 4) defaulted to
 `media-session` and moved everyone onto it, so a `version` 4 file in
 `media-session` migrates to `auto`; the old `opt_in_notice` key is ignored.
+While `listen_notice_seen` is false and the mode listens (new installs and
+every upgrade), the window shows a one-time notice that Cadence may listen
+with SongRec, with a **Player only** button; choosing any mode or *Got it*
+sets it.
 
 ## Crates
 
