@@ -52,10 +52,6 @@ impl DetectionMode {
 #[serde(default)]
 pub struct DetectionSettings {
     pub mode: DetectionMode,
-    /// The one-time notice that Automatic may listen (with a "Player only"
-    /// button) was dismissed, or a mode was chosen. False for new installs
-    /// and for files from before 0.2.0, so everyone sees it once.
-    pub listen_notice_seen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,25 +305,6 @@ mod tests {
         assert_eq!(Settings::load(&p).detection.mode, DetectionMode::Auto);
         std::fs::write(&p, "version = 4\n[detection]\nmode = \"audd\"\n").unwrap();
         assert_eq!(Settings::load(&p).detection.mode, DetectionMode::Audd);
-    }
-
-    #[test]
-    fn everyone_sees_the_listening_notice_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("settings.toml");
-        assert!(
-            !Settings::load(&p).detection.listen_notice_seen,
-            "new install"
-        );
-        std::fs::write(&p, "version = 4\n[detection]\nmode = \"shazam\"\n").unwrap();
-        let mut s = Settings::load(&p);
-        assert!(!s.detection.listen_notice_seen, "upgrade");
-        s.detection.listen_notice_seen = true;
-        s.save(&p).unwrap();
-        assert!(
-            Settings::load(&p).detection.listen_notice_seen,
-            "dismissed stays dismissed"
-        );
     }
 
     #[test]
