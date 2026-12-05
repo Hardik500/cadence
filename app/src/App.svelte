@@ -50,8 +50,6 @@
   // A song is on screen, so "listen again" has something to replace.
   const hasSong = $derived((phase === "synced" || phase === "paused") && !!s?.track);
   const noLyrics = $derived(hasSong && !synced && !s?.lyrics?.plain && !s?.lyricsLoading);
-  // True during a long instrumental stretch of synced lyrics (set by Lyrics).
-  let lyricsQuiet = $state(false);
   // Media-session-only mode: nothing is heard, the player alone names the song.
   const listens = $derived((s?.detection ?? "auto") !== "media-session");
   const permissionProblem = $derived(/allowed|permission/i.test(s?.problem ?? ""));
@@ -117,10 +115,10 @@
 
   <section class="stage">
     {#if hasSong}
-      <Ambient active={noLyrics || (synced && lyricsQuiet)} paused={phase === "paused"} {compact} level={s?.level ?? 0} song={s.track.title} />
+      <Ambient active={noLyrics} paused={phase === "paused"} {compact} level={s?.level ?? 0} song={s.track.title} />
     {/if}
     {#if (phase === "synced" || phase === "paused") && synced}
-      <Lyrics {lines} {pos} {compact} bind:ambient={lyricsQuiet} />
+      <Lyrics {lines} {pos} {compact} />
     {:else if (phase === "synced" || phase === "paused") && s?.lyrics?.plain}
       <div class="plain">
         <p class="note">These lyrics aren't timed, so they won't scroll by themselves.</p>
