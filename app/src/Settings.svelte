@@ -11,7 +11,6 @@
       what: mac
         ? "Listens to what this Mac plays and finds the song. Nothing to set up; macOS asks once for permission."
         : "Uses what your music player reports, and listens to whatever this computer plays when it doesn't. Nothing to set up.",
-      more: "To recognise songs, a short audio fingerprint goes to Shazam's servers through an unofficial API (from SongRec). It may stop working at any time.",
     },
     {
       id: "media-session",
@@ -64,7 +63,6 @@
         <span class="text">
           <span class="name">{m.name}{#if m.id === "auto"}<span class="tag">Recommended</span>{/if}</span>
           <span class="what">{m.what}</span>
-          {#if m.more && mode === m.id}<span class="what more">{m.more}</span>{/if}
           {#if m.id === "audd" && mode === "audd"}
             <input
               class="key"
@@ -119,7 +117,6 @@
   .name { font-size: 14px; font-weight: 600; }
   .tag { margin-left: 8px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.14); font-size: 11px; font-weight: 500; color: var(--ink-2); vertical-align: 1px; }
   .what { font-size: 12.5px; line-height: 1.45; color: var(--ink-2); }
-  .more { color: var(--ink-3); }
   .key { margin-top: 6px; padding: 7px 10px; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 8px; background: rgba(0, 0, 0, 0.3); color: var(--ink); font: inherit; font-size: 13px; user-select: text; }
   .key:focus { outline: none; border-color: rgba(255, 255, 255, 0.6); }
 
