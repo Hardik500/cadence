@@ -753,7 +753,6 @@ async fn listen(mic: bool) -> Result<(), String> {
             settings.sync.output_latency_ms as f64 / 1000.0
         },
         lead: settings.sync.lead_ms as f64 / 1000.0,
-        nudge: settings.sync.nudge_ms as f64 / 1000.0,
         ..EngineConfig::default()
     };
     let chain: RecognizerChain = cadence_providers::recognizers(&settings);

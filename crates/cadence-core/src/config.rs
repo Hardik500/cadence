@@ -114,8 +114,6 @@ pub struct SyncSettings {
     pub output_latency_ms: i64,
     /// The same, used instead when the output device is Bluetooth.
     pub bluetooth_latency_ms: i64,
-    /// Your manual correction, changed with [ and ].
-    pub nudge_ms: i64,
     /// How often to re-check position while synced.
     pub recheck_secs: u64,
 }
@@ -179,7 +177,6 @@ impl Default for SyncSettings {
             lead_ms: 150,
             output_latency_ms: 30,
             bluetooth_latency_ms: 200,
-            nudge_ms: 0,
             recheck_secs: 10,
         }
     }
@@ -292,10 +289,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
         // 0.1.8: version 3, no [detection] section.
-        std::fs::write(&p, "version = 3\n[sync]\nnudge_ms = 100\n").unwrap();
+        std::fs::write(&p, "version = 3\n[sync]\nlead_ms = 100\n").unwrap();
         let s = Settings::load(&p);
         assert_eq!(s.detection.mode, DetectionMode::Auto);
-        assert_eq!(s.sync.nudge_ms, 100);
+        assert_eq!(s.sync.lead_ms, 100);
         // 0.1.9 put everyone on the media session, with a notice flag.
         let v4 = "version = 4\n[detection]\nmode = \"media-session\"\nopt_in_notice = true\n";
         std::fs::write(&p, v4).unwrap();
@@ -335,19 +332,19 @@ mod tests {
 
     #[test]
     fn partial_files_fill_in_defaults() {
-        let s: Settings = toml::from_str("[sync]\nnudge_ms = -100\n[future]\nx = 1").unwrap();
-        assert_eq!(s.sync.nudge_ms, -100);
-        assert_eq!(s.sync.lead_ms, 150);
+        let s: Settings = toml::from_str("[sync]\nlead_ms = 100\n[future]\nx = 1").unwrap();
+        assert_eq!(s.sync.lead_ms, 100);
+        assert_eq!(s.sync.recheck_secs, 10);
     }
 
     #[test]
     fn old_files_move_to_new_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.toml");
-        std::fs::write(&p, "[sync]\nrecheck_secs = 45\nnudge_ms = 100\n").unwrap();
+        std::fs::write(&p, "[sync]\nrecheck_secs = 45\nlead_ms = 100\n").unwrap();
         let s = Settings::load(&p);
         assert_eq!(s.sync.recheck_secs, 10);
-        assert_eq!(s.sync.nudge_ms, 100);
+        assert_eq!(s.sync.lead_ms, 100);
         assert_eq!(s.sync.bluetooth_latency_ms, 200);
     }
 

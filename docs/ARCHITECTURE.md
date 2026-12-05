@@ -73,6 +73,10 @@ the response time, so network latency doesn't matter.
 What the window draws: `clock − output_latency + lead + nudge`. Loopback hears
 audio before the speakers, hence `output_latency` (0 for the microphone);
 `lead` lights a line ~150 ms early because reading lags hearing.
+`nudge` is the user's correction for the current song (`Command::Nudge`),
+saved in that song's lyrics cache file (`nudge_ms`) and restored when it is
+adopted again; other songs start at 0. Before 0.2.0 it was one global
+`sync.nudge_ms`, now ignored.
 
 Re-checks (every 10 s when listening by ear, 60 s while the player keeps time) fold small errors into a least-squares fit (offset and
 rate, rate clamped to ±2%); errors over 0.25 s are corrected in one step

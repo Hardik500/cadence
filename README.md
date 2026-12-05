@@ -99,7 +99,8 @@ Play music, and Cadence shows the lyrics in a few seconds. The rest of the app:
 - **Tray / menu-bar icon:** show or hide the window, Song Detection, what to
   listen to in a listening mode (*This Computer* or *Music Around Me* through
   the mic), Keep on Top, Compact, and quit. Closing the window only hides it.
-- **Hover the window** for Keep on Top, Compact, and the timing nudge.
+- **Hover the window** for Keep on Top, Compact, and the timing nudge. A
+  timing fix applies to that song only and is remembered for next time.
 - **Keys:** `[` and `]` shift the lyrics 50 ms earlier or later (remembered).
   `Ctrl+Alt+L` (`⌘⌥L` on a Mac) shows or hides Cadence from anywhere.
 
@@ -126,7 +127,6 @@ endpoint = "https://api.audd.io/"
 lead_ms = 150                    # light each line slightly early
 output_latency_ms = 30           # wired and built-in outputs
 bluetooth_latency_ms = 200       # used instead when the output is Bluetooth
-nudge_ms = 0                     # what [ and ] change
 recheck_secs = 10                # audio-only; 60 s while the player keeps time
 ```
 

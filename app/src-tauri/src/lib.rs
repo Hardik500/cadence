@@ -183,19 +183,13 @@ async fn retry(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn nudge(delta_ms: i64, state: State<'_, Arc<AppState>>) -> Result<i64, String> {
-    let total = {
-        let mut s = state.settings.lock().unwrap();
-        s.sync.nudge_ms = (s.sync.nudge_ms + delta_ms).clamp(-5000, 5000);
-        s.sync.nudge_ms
-    };
-    state.save();
+async fn nudge(delta_ms: i64, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    // Per song: the engine keeps it with the song's cached lyrics.
     state
         .cmd
-        .send(Command::SetNudge(total))
+        .send(Command::Nudge(delta_ms))
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(total)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -641,7 +635,6 @@ pub fn run() {
                 lead: settings.sync.lead_ms as f64 / 1000.0,
                 output_latency: latency_for(settings.audio.input, &settings),
                 bluetooth_latency: bluetooth_latency_for(settings.audio.input, &settings),
-                nudge: settings.sync.nudge_ms as f64 / 1000.0,
                 recheck_every: settings.sync.recheck_secs.max(10) as f64,
                 ..EngineConfig::default()
             };
