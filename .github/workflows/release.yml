@@ -31,9 +31,11 @@ jobs:
         run: |
           id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
           if [ -z "$id" ]; then
-            gh release create "$TAG" --draft --verify-tag --title "Cadence $TAG" \
-              --notes "See the README for first-launch steps on each OS (the builds are not code-signed)."
-            id="$(gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
+            # Take the id from the create call: a draft can take a moment to
+            # show up in the list (v0.2.0's first run failed on that).
+            id="$(gh api -X POST "repos/$GH_REPO/releases" -f tag_name="$TAG" -f name="Cadence $TAG" \
+              -F draft=true --jq .id \
+              -f body="See the README for first-launch steps on each OS (the builds are not code-signed).")"
           fi
           test -n "$id"
           echo "release $id for $TAG"
