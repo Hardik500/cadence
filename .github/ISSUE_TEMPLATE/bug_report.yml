@@ -9,8 +9,8 @@ body:
     id: version
     attributes:
       label: Cadence version
-      description: Shown in the installer name, e.g. 0.1.9.
-      placeholder: 0.1.9
+      description: Shown in the installer name, e.g. 0.2.0.
+      placeholder: 0.2.0
     validations:
       required: true
   - type: dropdown

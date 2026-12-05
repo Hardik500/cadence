@@ -1618,7 +1618,8 @@ mod tests {
             .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
             .await
             .unwrap();
-        wait_for(&mut r.rx, Phase::Synced).await;
+        // Lyrics too: their arrival bumps content_rev, checked below.
+        wait_until(&mut r.rx, "lyrics", |s| s.lyrics.is_some()).await;
         // The user pauses; Windows hands the session to a paused Chrome tab.
         r.cmd
             .send(Command::NowPlaying(Some(timed_hint(
