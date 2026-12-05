@@ -73,6 +73,7 @@
         class:on={i === index && !(gap && gap.inline)}
         class:past={i < index}
         class:hidden={compact && (i < index || i > index + 1)}
+        class:gapline={gap && gap.inline && gap.at === i}
         style="--d:{Math.min(d, 5)}"
       >
         {#if blank(i)}
@@ -106,14 +107,19 @@
     line-height: 1.2;
     font-weight: 700;
     letter-spacing: -0.012em;
-    color: rgba(255, 255, 255, calc(0.42 - var(--d) * 0.05));
+    /* Dimmed with opacity, not a translucent colour: glyphs that overlap
+       (Devanagari's headline, Arabic joins) would each be painted at that
+       alpha and show lighter seams where they meet. */
+    color: #fff;
+    opacity: calc(0.42 - var(--d) * 0.05);
     filter: blur(calc(var(--d) * 0.45px));
     transform-origin: left center;
-    transition: color 0.45s ease, filter 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), text-shadow 0.45s ease;
+    transition: opacity 0.45s ease, filter 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), text-shadow 0.45s ease;
   }
-  p.past { color: rgba(255, 255, 255, calc(0.3 - var(--d) * 0.04)); }
+  p.past { opacity: calc(0.3 - var(--d) * 0.04); }
+  p.gapline { opacity: 1; }
   p.on {
-    color: #fff;
+    opacity: 1;
     filter: none;
     transform: scale(1.025);
     text-shadow: 0 0 24px rgba(255, 255, 255, 0.28);

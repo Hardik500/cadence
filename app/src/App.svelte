@@ -223,7 +223,7 @@
   .now { display: flex; align-items: center; gap: 12px; min-width: 0; animation: rise 0.6s ease both; }
   .now img { width: 40px; height: 40px; border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); }
   .title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .artist { font-size: 13px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .artist { font-size: 13px; opacity: 0.62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
 
   .caption { margin-left: auto; display: flex; gap: 2px; opacity: 0; transition: opacity 0.2s; }
@@ -248,8 +248,9 @@
   @keyframes pulse { 0%, 100% { transform: scaleY(0.6); } 50% { transform: scaleY(2.4); } }
 
   .plain { height: 100%; overflow-y: auto; padding: 8px 32px 64px; user-select: text; -webkit-mask: linear-gradient(transparent, #000 4%, #000 88%, transparent); mask: linear-gradient(transparent, #000 4%, #000 88%, transparent); }
-  .plain p { margin: 0 0 8px; font-size: 22px; font-weight: 700; line-height: 1.22; color: rgba(255, 255, 255, 0.86); }
-  .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 4px 0 18px; }
+  /* Opacity, not a translucent colour, so overlapping glyphs don't show seams. */
+  .plain p { margin: 0 0 8px; font-size: 22px; font-weight: 700; line-height: 1.22; color: #fff; opacity: 0.86; }
+  .plain .note { font-size: 13px; font-weight: 500; color: var(--ink-2); opacity: 1; margin: 4px 0 18px; }
 
   .problem { position: relative; z-index: 3; margin: 0 20px 8px; padding: 10px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); font-size: 13px; line-height: 1.4; }
   .link { border: 0; background: none; padding: 0 0 0 6px; text-decoration: underline; cursor: pointer; font-size: 13px; }
