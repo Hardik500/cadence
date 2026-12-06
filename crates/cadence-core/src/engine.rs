@@ -1618,8 +1618,13 @@ mod tests {
             .send(Command::NowPlaying(Some(timed_hint("Song", 30.0, true))))
             .await
             .unwrap();
-        // Lyrics too: their arrival bumps content_rev, checked below.
-        wait_until(&mut r.rx, "lyrics", |s| s.lyrics.is_some()).await;
+        // Lyrics, and the audio check that swaps in the recognizer's details:
+        // both bump content_rev, which is checked below. On a busy machine
+        // they can land well after Synced.
+        wait_until(&mut r.rx, "lyrics and the audio check", |s| {
+            s.lyrics.is_some() && s.track.as_ref().is_some_and(|t| t.provider != "player")
+        })
+        .await;
         // The user pauses; Windows hands the session to a paused Chrome tab.
         r.cmd
             .send(Command::NowPlaying(Some(timed_hint(
