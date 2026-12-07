@@ -47,7 +47,8 @@ your player ──► OS media session ──► Cadence ──► LRCLIB ──
   audio to identify songs your player doesn't report (a game, a video, music
   in the room through the mic, anything on a Mac) and to fine-tune timing to a
   few milliseconds. It's on by default so nothing needs setting up; choose
-  *Player only* in Song detection to turn it off. Slowed and sped-up versions are followed at
+  *Player only* in Song detection to turn it off (Windows and Linux; on a Mac,
+  song detection needs listening for now). Slowed and sped-up versions are followed at
   their own speed.
 - A local clock keeps the highlighted line on the beat, compensates for
   Bluetooth delay, and quietly re-checks itself.
@@ -63,7 +64,7 @@ sliders button in the window, or tray → **Song Detection…**:
 | Mode | What it does | What leaves your computer |
 | --- | --- | --- |
 | **Automatic** (default) | Uses what your player reports, and listens to a few seconds of what's playing to identify anything it doesn't report and to keep timing exact. | The song's title and artist, to LRCLIB; an audio fingerprint to Shazam through an unofficial API (from SongRec; may stop working at any time), and the matched song's id to Apple's public lookup for its length. |
-| **Player only** | Only reads the song and position your player reports to the system. No audio is recorded. | The song's title and artist, to LRCLIB. |
+| **Player only** | Only reads the song and position your player reports to the system. No audio is recorded. Windows and Linux only: on macOS this mode can't detect songs, so there song detection needs listening for now. | The song's title and artist, to LRCLIB. |
 | **Listen with AudD (your own API key)** | Like Automatic, using [AudD](https://audd.io), a paid service, with your key. | Also: a few seconds of audio to AudD. |
 
 macOS doesn't let apps read what's playing (Apple closed that API in macOS
